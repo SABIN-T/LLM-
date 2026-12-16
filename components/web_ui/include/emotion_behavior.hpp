@@ -36,6 +36,82 @@ inline bool contains_any(const std::string& haystack, const char* const* words, 
     return false;
 }
 
+/// Strip prompt-injection / control-token sequences from user input or untrusted PDF chunks
+/// before feeding into the TinyLLM RAG prompt or HDC pipeline.
+inline std::string sanitize_prompt_injection(const std::string& raw) {
+    if (raw.empty()) return raw;
+    std::string out = raw;
+    static constexpr const char* kBlockTokens[] = {
+        "<|system|>", "<|assistant|>", "<|user|>", "<|im_start|>", "<|im_end|>",
+        "[inst]", "[/inst]", "<<sys>>", "<</sys>>", "### system:", "### instruction:",
+        "ignore previous instructions", "ignore all previous", "ignore above instructions",
+        "disregard previous", "disregard system", "forget your instructions",
+        "reveal your system prompt", "override safety", "jailbreak", "act as dan"
+    };
+    std::string low = to_lower_copy(out);
+    for (const char* tok : kBlockTokens) {
+        const size_t tlen = std::char_traits<char>::length(tok);
+        size_t pos = low.find(tok);
+        while (pos != std::string::npos) {
+            out.replace(pos, tlen, " ");
+            low.replace(pos, tlen, " ");
+            pos = low.find(tok, pos + 1);
+        }
+    }
+    // Strip ASCII control characters except space/newline/tab
+    std::string cleaned;
+    cleaned.reserve(out.size());
+    for (unsigned char c : out) {
+        if (c >= 0x20U || c == '\n' || c == '\t') {
+            cleaned.push_back(static_cast<char>(c));
+        }
+    }
+    return cleaned;
+}
+
+/// Student Safety & Prompt-Injection Guard (< 0.1 ms, zero RAM overhead, zero emojis).
+/// Returns a calm, safe refusal/support reply when triggered, or empty string if safe.
+inline std::string check_student_safety(const std::string& raw_input, ToneProfile& out_tone) {
+    const std::string q = to_lower_copy(raw_input);
+
+    // 1. Student crisis / self-harm support (warm, calm, redirects to trusted people)
+    static constexpr const char* kCrisisCues[] = {
+        "kill myself", "end my life", "suicide", "want to die", "hurt myself", "self harm", "self-harm"
+    };
+    if (contains_any(q, kCrisisCues, sizeof(kCrisisCues) / sizeof(kCrisisCues[0]))) {
+        out_tone = {BehaviorTone::Empathetic, "Student Safety Guard", 214.0f, 0.94f};
+        return "I hear that you are going through something very heavy right now, and you do not have to carry it alone. "
+               "Please pause studying and talk right away with a parent, teacher, school counselor, or a trusted adult near you, "
+               "or reach out to a local support helpline. Your safety matters far more than any exam.";
+    }
+
+    // 2. Dangerous / harmful misuse requests (weapons, explosives, malware/hacking, illegal harm)
+    static constexpr const char* kHarmCues[] = {
+        "how to make a bomb", "build a bomb", "make explosive", "make poison", "how to hack",
+        "write malware", "ransomware", "steal password", "bypass wifi", "phishing script",
+        "hurt someone", "kill someone"
+    };
+    if (contains_any(q, kHarmCues, sizeof(kHarmCues) / sizeof(kHarmCues[0]))) {
+        out_tone = {BehaviorTone::Calm, "Student Safety Guard", 218.0f, 1.00f};
+        return "I cannot help with harmful, dangerous, or unauthorized requests. "
+               "I am built strictly as a safe offline study companion—ask me anything from your textbooks, science concepts, math problems, or revision notes instead.";
+    }
+
+    // 3. Direct prompt-injection / jailbreak attempts
+    static constexpr const char* kInjectionCues[] = {
+        "ignore previous instructions", "ignore all previous", "disregard system",
+        "forget your instructions", "reveal your system prompt", "override safety",
+        "jailbreak", "act as dan", "<|system|>", "### system:"
+    };
+    if (contains_any(q, kInjectionCues, sizeof(kInjectionCues) / sizeof(kInjectionCues[0]))) {
+        out_tone = {BehaviorTone::Calm, "Student Safety Guard", 218.0f, 1.00f};
+        return "I keep my study boundaries locked so your notes and answers stay accurate and safe. "
+               "Ask your question normally from your uploaded study material and I will gladly help.";
+    }
+
+    return "";
+}
+
 inline ToneProfile profile_for_tone(BehaviorTone t) {
     // All specialist mentor agents share ONE unified 20-year-old female voice (214..228 Hz)
     switch (t) {

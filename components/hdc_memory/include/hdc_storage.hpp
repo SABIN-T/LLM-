@@ -29,10 +29,12 @@ public:
     WalStorage() = default;
     ~WalStorage() = default;
 
-    /// Configure file path and fsync behavior. Empty path disables persistence (RAM-only mode).
-    void configure(const std::string& path, bool fsync_on_write) noexcept;
+    /// Configure file path, fsync behavior, and optional at-rest AES-256-CTR encryption.
+    /// Empty path disables persistence (RAM-only mode).
+    void configure(const std::string& path, bool fsync_on_write, bool encrypt_at_rest = false) noexcept;
 
     bool is_enabled() const noexcept { return !path_.empty(); }
+    bool is_encrypted() const noexcept { return encrypt_at_rest_; }
     const std::string& path() const noexcept { return path_; }
 
     /// Replay all valid committed records from disk.
@@ -66,9 +68,10 @@ public:
     size_t file_size_bytes() const noexcept;
 
 private:
-    static constexpr uint32_t kRecordMagic = 0x48444331U;  // "HDC1"
-    static constexpr uint8_t  kOpAdd       = 1U;
-    static constexpr uint8_t  kOpDelete    = 2U;
+    static constexpr uint32_t kRecordMagic   = 0x48444331U;  // "HDC1"
+    static constexpr uint8_t  kOpAdd         = 1U;
+    static constexpr uint8_t  kOpDelete      = 2U;
+    static constexpr uint16_t kFlagEncrypted = 0x0001U;
 
     struct RecordHeader {
         uint32_t magic;
@@ -81,14 +84,16 @@ private:
     };
     static_assert(sizeof(RecordHeader) == 16, "RecordHeader must be 16 bytes");
 
-    static bool write_record_to_file(FILE* fp,
-                                     uint8_t op,
-                                     const std::string& id,
-                                     const std::string& text,
-                                     const Hypervector2048* hv);
+    bool write_record_to_file(FILE* fp,
+                              uint8_t op,
+                              const std::string& id,
+                              const std::string& text,
+                              const Hypervector2048* hv) const;
 
     std::string path_;
-    bool fsync_on_write_ = true;
+    bool fsync_on_write_  = true;
+    bool encrypt_at_rest_ = false;
+    uint8_t aes_key_[32]  = {};
 };
 
 }  // namespace hdc

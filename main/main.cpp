@@ -127,9 +127,28 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
 
     webui::ToneProfile tone = webui::route_specialist_agent(question, requested_tone, false);
 
+    /* Layer 4 Security: Student Safety & Prompt-Injection Guard (< 0.1 ms) */
+    const std::string safety_reply = webui::check_student_safety(question, tone);
+    if (!safety_reply.empty()) {
+        resp.tone   = tone.name;
+        resp.answer = safety_reply;
+        resp.ok     = true;
+        std::printf("\nAssistant (%s): %s\n", tone.name, resp.answer.c_str());
+        if (speak_reply && g_tts) {
+            voice_tts_set_prosody(g_tts, tone.tts_pitch, tone.tts_speed);
+            voice_i2s_set_mic_muted(true);
+            voice_tts_synthesize(g_tts, resp.answer.c_str(), tts_pcm_to_i2s, nullptr);
+            voice_i2s_set_mic_muted(false);
+        }
+        if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+        return resp;
+    }
+
+    const std::string safe_question = webui::sanitize_prompt_injection(question);
+
     /* Fast conversational chat path (< 1 ms): handles "hi", "how are you", "I'm tired", "thanks", "bye"
      * naturally like a student mentor without falsely querying textbook facts! */
-    const std::string chat_reply = webui::try_conversational_reply(question, tone);
+    const std::string chat_reply = webui::try_conversational_reply(safe_question, tone);
     resp.tone = tone.name;
     if (g_tts) {
         voice_tts_set_prosody(g_tts, tone.tts_pitch, tone.tts_speed);
@@ -264,11 +283,14 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
                 tone.name);
 
     const char* fact_ptrs[3] = {nullptr, nullptr, nullptr};
+    std::string safe_facts[3];
     size_t n_facts = 0;
     for (const auto& h : hits) {
         if (n_facts < 3) {
             std::printf("  * [%s] (sim=%.2f) %s\n", h.id.c_str(), h.similarity, h.text.c_str());
-            fact_ptrs[n_facts++] = h.text.c_str();
+            safe_facts[n_facts] = webui::sanitize_prompt_injection(h.text);
+            fact_ptrs[n_facts]  = safe_facts[n_facts].c_str();
+            ++n_facts;
         }
     }
 
@@ -434,6 +456,7 @@ static void print_help() {
         "  voice <on|off>        Enable/disable live I2S mic + streaming ASR\n"
         "  wake <on|off>         Enable/disable offline wake-word gate ('Hey Buddy')\n"
         "  wake_enroll           Record a custom 1s offline wake phrase via mic\n"
+        "  pin <newpin|off>      Update or disable the Web UI Student Lock PIN (default: 2026)\n"
         "  weak                  List spaced-repetition weak topics needing revision\n"
         "  list                  List all stored facts\n"
         "  stats                 Print PSRAM/SRAM/WAL/LLM/Voice memory stats\n"
@@ -459,6 +482,7 @@ static void print_stats() {
         "  Voice ASR (Core0): %s (PSRAM: %.1f KB | Mic: %s | Wake: %s %.1f KB)\n"
         "  Weak Topics Track: %u topic(s) flagged for revision\n"
         "  Offline TTS      : %s (I2S ready: %s)\n"
+        "  Security Layers  : WPA2-PSK AP | PIN Lock: %s | LittleFS WAL: AES-256-CTR | Safety Guard: ON\n"
         "  Free PSRAM       : %.2f MB\n"
         "  Free Internal RAM: %.2f KB\n",
         static_cast<unsigned>(st.active_facts), static_cast<unsigned>(st.capacity_facts),
@@ -472,6 +496,7 @@ static void print_stats() {
         static_cast<double>(wake_ram) / 1024.0,
         static_cast<unsigned>(g_weak_tracker.weak_count()),
         g_tts ? "READY" : "OFF", g_i2s_ready ? "YES" : "NO",
+        webui::is_pin_enabled() ? "ON" : "OFF",
         static_cast<double>(free_psram) / (1024.0 * 1024.0),
         static_cast<double>(free_sram) / 1024.0);
 }
@@ -663,6 +688,17 @@ extern "C" void app_main(void) {
                 std::printf("Speak your wake phrase (e.g. 'Hey Buddy') clearly now...\n");
             } else {
                 std::printf("I2S mic not ready for wake-word enrollment.\n");
+            }
+        } else if (cmd == "pin") {
+            std::string new_pin;
+            iss >> new_pin;
+            if (new_pin == "off" || new_pin == "none") {
+                webui::set_student_pin("");
+                std::printf("Student Lock PIN disabled.\n");
+            } else if (webui::set_student_pin(new_pin)) {
+                std::printf("Student Lock PIN updated (active).\n");
+            } else {
+                std::printf("Usage: pin <4-to-16-char PIN> or pin off\n");
             }
         } else if (cmd == "weak") {
             std::printf("%s\n", g_weak_tracker.try_weak_topic_reply("what are my weak topics", "").c_str());

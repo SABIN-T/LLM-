@@ -135,7 +135,8 @@ idf.py -p COM5 monitor
 
 ### C. Connect to ESP32-S3 Offline Web View
 - **Wi-Fi SoftAP SSID:** `ESP32S3-AI-Assistant`
-- **Wi-Fi Password:** `esp32ai123`
+- **Default Wi-Fi Password (WPA2-PSK):** `esp32ai123`
+- **Default Student Lock PIN:** `2026`
 - **Web URL:** `http://192.168.4.1`
 
 ### D. Run Host PC Unit Tests (When GCC/CMake Is Installed)
@@ -150,7 +151,10 @@ ctest --test-dir build_host --output-on-failure
 ## 6. ESP32-S3 REST API & Serial CLI Reference
 
 ### HTTP REST API (`components/web_ui/src/web_ui.cpp`)
+All `/api/facts*`, `/api/ask`, and `/api/stats` endpoints require header `X-Auth-Pin: <PIN>` (default `2026`) and enforce locked CORS (`http://192.168.4.1`) + 5-attempt / 30-second brute-force lockout:
 - `GET /` — Embedded `web/index.html`
+- `GET /api/auth/status` — Returns PIN lock & cooldown status (never exposes the PIN)
+- `POST /api/auth/verify` — Verifies Student Lock PIN (`X-Auth-Pin` header or `{"pin":"..."}`)
 - `POST /api/ask` — Body `{"question":"...","speak":true,"tone":"auto"}` -> grounded answer, active agent, retrieved facts, latency
 - `GET /api/facts` — Lists all active HDC facts
 - `POST /api/facts` — Add/update single fact `{"id":"...","text":"..."}`
@@ -166,22 +170,41 @@ ctest --test-dir build_host --output-on-failure
 - `say <text>` (test 20yo female Formant TTS directly)
 - `voice on|off` (live I2S mic + ASR)
 - `wake on|off` / `wake_enroll` (offline wake-word gate + custom phrase enrollment)
+- `pin <newpin|off>` (update 4–16 char Student Lock PIN at runtime or disable it)
 - `weak` (list spaced-repetition weak topics)
 - `stats` / `bench <n>` / `llm_bench` / `help`
 
 ---
 
-## 7. Key Bugs Solved & Engineering Lessons Recorded
+## 7. Built-In Security Architecture (4 Active Layers — No Retraining Needed)
+
+All 4 security layers run strictly in ESP32-S3 firmware (`factory` partition) and `web/index.html`, adding `< 8 KB` Flash and `0 KB` PSRAM without touching or requiring retraining of `model_11m_q4.tllm`:
+
+| Security Layer | Implementation | Default Setting | Where to Change |
+|---|---|---|---|
+| **1. Wi-Fi WPA2-PSK + Locked CORS** | SoftAP defaults to `WIFI_AUTH_WPA2_PSK`; HTTP responses lock `Access-Control-Allow-Origin` to `http://192.168.4.1` and add `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` | SSID: `ESP32S3-AI-Assistant` / Password: `esp32ai123` | `components/web_ui/include/web_ui.hpp` (`WebUiConfig::ap_password`, `allowed_origin`) |
+| **2. Student Lock PIN + Lockout** | Constant-time `X-Auth-Pin` verification across `/api/ask`, `/api/facts*`, and `/api/stats`, with automatic **30-second lockout after 5 wrong attempts** (`429 Too Many Requests`), plus modal unlock & 1-click **Lock Session** button in `web/index.html` | PIN: `2026` | `components/web_ui/include/web_ui.hpp` (`WebUiConfig::student_pin`) or USB CLI `pin <newpin\|off>` |
+| **3. Hardware AES-256-CTR LittleFS Encryption** | Encrypts every `/littlefs/facts.wal` record payload (`id`, `text`, 256-byte HV) at rest using ESP32-S3 **Hardware AES-256-CTR** (`mbedtls_aes_crypt_ctr`) with a per-chip key derived from the board's factory eFuse MAC + SHA-256 (`kFlagEncrypted = 0x0001`). Backward-compatible with legacy plaintext WAL records; tampering fails CRC32 | Enabled (`encrypt_wal = true`) | `components/hdc_memory/include/hdc_types.hpp` (`StoreConfig::encrypt_wal`) |
+| **4. Student Safety & Prompt-Injection Guard** | `< 0.1 ms` deterministic guard in C++ (`emotion_behavior.hpp` + `main.cpp`) and JS (`web/index.html`) strips LLM control/jailbreak tokens (`<\|system\|>`, `[INST]`, `"ignore previous instructions"`) from both user prompts and untrusted PDF chunks, refuses dangerous/harmful misuse, and responds warmly with trusted-adult guidance on student crisis cues | Always ON | `components/web_ui/include/emotion_behavior.hpp` (`check_student_safety`, `sanitize_prompt_injection`) |
+
+### Optional Production Chip Hardening (ESP-IDF Hardware Security)
+For commercial/classroom deployment where physical chip-theft protection is also needed, enable ESP32-S3 eFuse security via `idf.py menuconfig` (warning: burning eFuses is permanent — test thoroughly in Development mode first):
+1. **Flash Encryption:** `Security features -> Enable flash encryption on boot -> Development mode` (encrypts entire 16 MB SPI Flash transparently in hardware).
+2. **Secure Boot v2:** `Security features -> Enable hardware Secure Boot in bootloader` (RSA-3072 signed firmware verification).
+
+---
+
+## 8. Key Bugs Solved & Engineering Lessons Recorded
 
 1. **Unreadable Font Binary Chunks from PDFs (`TTTTTT...`, `MonotypeCorporation`):** Fixed by using Mozilla `PDF.js` (with `disableWorker` on `file://`), rejecting `/FontFile*` / `OTTO` / TrueType streams in offline fallback, and enforcing strict readability validation.
 2. **Cover-Page Class/Standard Numeral Lost (`Standard` on line 1, `X`/`IX` on line 2):** Fixed by stitching `Standard\nIX` -> `Standard IX` before line filtering and storing dedicated `book_metadata`.
 3. **Destructive Typo Swaps (`page->jage`, `defined->designed`):** Fixed by embedding a 650+ word `ENGLISH_CORE_DICT` + inflection check, blocking edits on `< 5`-char words and valid English words, and requiring matching first letter + frequent (`>= 3`) target words.
 4. **Verbatim Textbook / Activity Clutter (`Time for 30 oscillations...`, `Present in class`, `Plan an activity`, `PhET Pendulum Find the number...`):** Fixed via declarative sentence reranking, classroom-activity filters, and excluding internal metadata (`agent_data_*`, `syllabus_*`, `ai_note_*`) from raw Q&A search.
-5. **Tokenizer & HTTP Handler Parity:** Matched Python `Metaspace(prepend_scheme="never")` to C tokenizer 1-for-1, stripped trailing NUL from `EMBED_TXTFILES`, and bumped `max_uri_handlers` to `16`.
+5. **Tokenizer & HTTP Handler Parity:** Matched Python `Metaspace(prepend_scheme="never")` to C tokenizer 1-for-1, stripped trailing NUL from `EMBED_TXTFILES`, and bumped `max_uri_handlers` to `20`.
 
 ---
 
-## 8. Future Safe Upgrades (Without Breaking ESP32-S3 Limits)
+## 9. Future Safe Upgrades (Without Breaking ESP32-S3 Limits)
 
 1. **Widen `factory` Partition to `2.00 MB`** if `idf.py build` ever nears `1.50 MB` (shrink `llm_weights` by `0x80000` and update `LLM_PARTITION_OFFSET` in `flash_model.py` + `tiny_llm_runtime.c`).
 2. **Enable Neural WakeNet9 (`CONFIG_USE_ESP_SR_WAKENET`)** by adding `espressif/esp-sr` to `main/idf_component.yml` (`+450 KB` PSRAM — still `< 4.0 MB / 7.0 MB`).

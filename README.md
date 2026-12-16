@@ -64,7 +64,7 @@ python tools/llm_train/flash_model.py --port COM3 --model model_11m_q4.tllm
 python tools/voice_train/flash_voice_models.py --port COM3 --model asr_int8.vmod
 ```
 
-### 4. Connect Offline
-Join Wi-Fi **`ESP32S3-AI-Assistant`** (password: `esp32ai123`) and open **`http://192.168.4.1`**.
+### 4. Connect Offline (Secured by Default)
+Join Wi-Fi **`ESP32S3-AI-Assistant`** (default WPA2-PSK password: **`esp32ai123`**), open **`http://192.168.4.1`**, and unlock with the default Student Lock PIN **`2026`** (5-attempt lockout, locked CORS, hardware AES-256-CTR encrypted LittleFS notes, and Student Safety + Prompt-Injection Guard enabled out of the box).
 
-See [docs/COMPLETE_MANUAL.md](docs/COMPLETE_MANUAL.md) for the complete project & future-use reference manual, [docs/architecture.md](docs/architecture.md), and [docs/benchmark_plan.md](docs/benchmark_plan.md).
+See [docs/COMPLETE_MANUAL.md](docs/COMPLETE_MANUAL.md) for the complete project, security, and future-use reference manual, [docs/architecture.md](docs/architecture.md), and [docs/benchmark_plan.md](docs/benchmark_plan.md).

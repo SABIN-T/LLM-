@@ -5,6 +5,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs_flash.h"
 
@@ -26,11 +27,84 @@ const char* TAG = "WEB_UI";
 httpd_handle_t       s_server = nullptr;
 hdc::HdcMemoryStore* s_store  = nullptr;
 WebUiHandlers        s_handlers;
+std::string          s_student_pin    = "2026";
+std::string          s_allowed_origin = "http://192.168.4.1";
+int                  s_failed_pin_attempts = 0;
+int64_t              s_lockout_until_us    = 0;
 
-void set_cors_headers(httpd_req_t* req) {
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+constexpr int     kMaxFailedPinAttempts = 5;
+constexpr int64_t kPinLockoutDurationUs = 30LL * 1000000LL;  /* 30-second brute-force cooldown */
+
+void set_security_and_cors_headers(httpd_req_t* req) {
+    /* Lock CORS strictly to the ESP32-S3 SoftAP origin (never wildcard '*') */
+    const char* origin_hdr = s_allowed_origin.empty() ? "http://192.168.4.1" : s_allowed_origin.c_str();
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", origin_hdr);
+    httpd_resp_set_hdr(req, "Vary", "Origin");
     httpd_resp_set_hdr(req, "Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Headers", "Content-Type");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Headers", "Content-Type, X-Auth-Pin");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");
+    httpd_resp_set_hdr(req, "Referrer-Policy", "no-referrer");
+}
+
+bool pin_matches_consttime(const std::string& candidate, const std::string& expected) {
+    if (expected.empty()) return true;
+    const size_t len_a = candidate.size();
+    const size_t len_b = expected.size();
+    const size_t max_len = std::max(len_a, len_b);
+    uint8_t diff = static_cast<uint8_t>(len_a ^ len_b);
+    for (size_t i = 0; i < max_len; ++i) {
+        const uint8_t ca = (i < len_a) ? static_cast<uint8_t>(candidate[i]) : 0U;
+        const uint8_t cb = (i < len_b) ? static_cast<uint8_t>(expected[i]) : 0U;
+        diff |= static_cast<uint8_t>(ca ^ cb);
+    }
+    return diff == 0U;
+}
+
+int64_t pin_lockout_remaining_s() {
+    const int64_t now = esp_timer_get_time();
+    if (s_lockout_until_us > now) {
+        return (s_lockout_until_us - now + 999999LL) / 1000000LL;
+    }
+    return 0;
+}
+
+bool read_pin_header(httpd_req_t* req, std::string& out_pin) {
+    out_pin.clear();
+    const size_t len = httpd_req_get_hdr_value_len(req, "X-Auth-Pin");
+    if (len == 0 || len > 32) return false;
+    char buf[40] = {};
+    if (httpd_req_get_hdr_value_str(req, "X-Auth-Pin", buf, sizeof(buf)) != ESP_OK) {
+        return false;
+    }
+    out_pin.assign(buf);
+    return !out_pin.empty();
+}
+
+enum class PinCheckResult {
+    Ok = 0,
+    Unauthorized,
+    LockedOut
+};
+
+PinCheckResult verify_pin_candidate(const std::string& candidate) {
+    if (s_student_pin.empty()) return PinCheckResult::Ok;
+    if (pin_lockout_remaining_s() > 0) {
+        return PinCheckResult::LockedOut;
+    }
+    if (pin_matches_consttime(candidate, s_student_pin)) {
+        s_failed_pin_attempts = 0;
+        s_lockout_until_us    = 0;
+        return PinCheckResult::Ok;
+    }
+    ++s_failed_pin_attempts;
+    if (s_failed_pin_attempts >= kMaxFailedPinAttempts) {
+        s_lockout_until_us    = esp_timer_get_time() + kPinLockoutDurationUs;
+        s_failed_pin_attempts = 0;
+        ESP_LOGW(TAG, "PIN brute-force lockout triggered for 30 seconds");
+        return PinCheckResult::LockedOut;
+    }
+    return PinCheckResult::Unauthorized;
 }
 
 bool read_body(httpd_req_t* req, std::string& out, size_t max_bytes = 2048) {
@@ -68,7 +142,7 @@ std::string url_decode(const std::string& in) {
 }
 
 esp_err_t send_json(httpd_req_t* req, cJSON* root, const char* status = "200 OK") {
-    set_cors_headers(req);
+    set_security_and_cors_headers(req);
     httpd_resp_set_status(req, status);
     httpd_resp_set_type(req, "application/json");
     char* str = cJSON_PrintUnformatted(root);
@@ -81,15 +155,38 @@ esp_err_t send_json(httpd_req_t* req, cJSON* root, const char* status = "200 OK"
     return err;
 }
 
+bool require_pin_or_reject(httpd_req_t* req, esp_err_t* out_err) {
+    if (s_student_pin.empty()) return true;
+    std::string supplied;
+    read_pin_header(req, supplied);
+    const PinCheckResult res = verify_pin_candidate(supplied);
+    if (res == PinCheckResult::Ok) return true;
+
+    cJSON* err = cJSON_CreateObject();
+    if (res == PinCheckResult::LockedOut) {
+        const int64_t wait_s = pin_lockout_remaining_s();
+        cJSON_AddStringToObject(err, "error", "Too many wrong PIN attempts. Locked temporarily.");
+        cJSON_AddBoolToObject(err, "locked", true);
+        cJSON_AddNumberToObject(err, "retry_after_s", static_cast<double>(wait_s));
+        *out_err = send_json(req, err, "429 Too Many Requests");
+    } else {
+        cJSON_AddStringToObject(err, "error", "Student Lock PIN required or invalid.");
+        cJSON_AddBoolToObject(err, "pin_required", true);
+        *out_err = send_json(req, err, "401 Unauthorized");
+    }
+    return false;
+}
+
 /* ---------- HTTP Route Handlers ---------- */
 
 esp_err_t handle_options(httpd_req_t* req) {
-    set_cors_headers(req);
+    set_security_and_cors_headers(req);
     httpd_resp_send(req, nullptr, 0);
     return ESP_OK;
 }
 
 esp_err_t handle_root_get(httpd_req_t* req) {
+    set_security_and_cors_headers(req);
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     size_t len = static_cast<size_t>(_binary_index_html_end - _binary_index_html_start);
     if (len > 0 && _binary_index_html_start[len - 1] == '\0') {
@@ -98,7 +195,47 @@ esp_err_t handle_root_get(httpd_req_t* req) {
     return httpd_resp_send(req, _binary_index_html_start, static_cast<ssize_t>(len));
 }
 
+esp_err_t handle_auth_status_get(httpd_req_t* req) {
+    cJSON* root = cJSON_CreateObject();
+    const int64_t wait_s = pin_lockout_remaining_s();
+    cJSON_AddBoolToObject(root, "pin_required", !s_student_pin.empty());
+    cJSON_AddBoolToObject(root, "locked", wait_s > 0);
+    cJSON_AddNumberToObject(root, "retry_after_s", static_cast<double>(wait_s));
+    return send_json(req, root);
+}
+
+esp_err_t handle_auth_verify_post(httpd_req_t* req) {
+    std::string supplied;
+    if (!read_pin_header(req, supplied)) {
+        std::string body;
+        if (read_body(req, body, 256)) {
+            cJSON* parsed = cJSON_Parse(body.c_str());
+            const cJSON* jpin = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "pin") : nullptr;
+            if (cJSON_IsString(jpin)) supplied = jpin->valuestring;
+            if (parsed) cJSON_Delete(parsed);
+        }
+    }
+    const PinCheckResult res = verify_pin_candidate(supplied);
+    cJSON* root = cJSON_CreateObject();
+    if (res == PinCheckResult::Ok) {
+        cJSON_AddBoolToObject(root, "ok", true);
+        return send_json(req, root, "200 OK");
+    }
+    if (res == PinCheckResult::LockedOut) {
+        cJSON_AddBoolToObject(root, "ok", false);
+        cJSON_AddBoolToObject(root, "locked", true);
+        cJSON_AddNumberToObject(root, "retry_after_s", static_cast<double>(pin_lockout_remaining_s()));
+        cJSON_AddStringToObject(root, "error", "Too many wrong PIN attempts. Wait before retrying.");
+        return send_json(req, root, "429 Too Many Requests");
+    }
+    cJSON_AddBoolToObject(root, "ok", false);
+    cJSON_AddStringToObject(root, "error", "Incorrect Student Lock PIN.");
+    return send_json(req, root, "401 Unauthorized");
+}
+
 esp_err_t handle_facts_get(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
     cJSON* root = cJSON_CreateObject();
     cJSON* arr  = cJSON_AddArrayToObject(root, "facts");
     if (s_store) {
@@ -113,6 +250,8 @@ esp_err_t handle_facts_get(httpd_req_t* req) {
 }
 
 esp_err_t handle_facts_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
     std::string body;
     if (!read_body(req, body)) {
         cJSON* err = cJSON_CreateObject();
@@ -136,6 +275,8 @@ esp_err_t handle_facts_post(httpd_req_t* req) {
 }
 
 esp_err_t handle_facts_batch_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
     std::string body;
     if (!read_body(req, body, 16384)) {
         cJSON* err = cJSON_CreateObject();
@@ -167,6 +308,8 @@ esp_err_t handle_facts_batch_post(httpd_req_t* req) {
 }
 
 esp_err_t handle_facts_clear_delete(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
     const bool ok = s_store ? s_store->clear() : false;
     cJSON* resp = cJSON_CreateObject();
     cJSON_AddBoolToObject(resp, "ok", ok);
@@ -174,6 +317,8 @@ esp_err_t handle_facts_clear_delete(httpd_req_t* req) {
 }
 
 esp_err_t handle_facts_delete(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
     char query_buf[160] = {};
     char id_buf[96]     = {};
     bool ok = false;
@@ -188,6 +333,8 @@ esp_err_t handle_facts_delete(httpd_req_t* req) {
 }
 
 esp_err_t handle_ask_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
     std::string body;
     if (!read_body(req, body)) {
         cJSON* err = cJSON_CreateObject();
@@ -234,6 +381,8 @@ esp_err_t handle_ask_post(httpd_req_t* req) {
 }
 
 esp_err_t handle_stats_get(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
     WebSystemStats st{};
     if (s_handlers.on_stats) st = s_handlers.on_stats();
 
@@ -287,7 +436,9 @@ bool init_wifi_softap(const WebUiConfig& cfg) {
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_cfg));
     ESP_ERROR_CHECK(esp_wifi_start());
 
-    ESP_LOGI(TAG, "Wi-Fi SoftAP active: SSID='%s' | Open http://192.168.4.1", cfg.ap_ssid.c_str());
+    ESP_LOGI(TAG, "Wi-Fi SoftAP active: SSID='%s' (%s) | Open http://192.168.4.1",
+             cfg.ap_ssid.c_str(),
+             cfg.ap_password.size() >= 8 ? "WPA2-PSK protected" : "OPEN");
     return true;
 }
 
@@ -295,8 +446,12 @@ bool init_wifi_softap(const WebUiConfig& cfg) {
 
 bool start(const WebUiConfig& cfg, hdc::HdcMemoryStore* store, WebUiHandlers handlers) {
     if (s_server) return true;
-    s_store    = store;
-    s_handlers = std::move(handlers);
+    s_store          = store;
+    s_handlers       = std::move(handlers);
+    s_student_pin    = cfg.student_pin;
+    s_allowed_origin = cfg.allowed_origin.empty() ? "http://192.168.4.1" : cfg.allowed_origin;
+    s_failed_pin_attempts = 0;
+    s_lockout_until_us    = 0;
 
     if (!init_wifi_softap(cfg)) {
         ESP_LOGE(TAG, "Wi-Fi SoftAP init failed");
@@ -306,7 +461,7 @@ bool start(const WebUiConfig& cfg, hdc::HdcMemoryStore* store, WebUiHandlers han
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.server_port      = cfg.port;
     hcfg.stack_size       = 10240;  /* Generous stack for HDC query + JSON */
-    hcfg.max_uri_handlers = 16;
+    hcfg.max_uri_handlers = 20;
     hcfg.core_id          = 0;      /* Pin web server to Core 0 (Core 1 stays 100% LLM) */
 
     if (httpd_start(&s_server, &hcfg) != ESP_OK) {
@@ -316,6 +471,10 @@ bool start(const WebUiConfig& cfg, hdc::HdcMemoryStore* store, WebUiHandlers han
 
     const httpd_uri_t uris[] = {
         {"/",                HTTP_GET,     handle_root_get,           nullptr},
+        {"/api/auth/status", HTTP_GET,     handle_auth_status_get,    nullptr},
+        {"/api/auth/status", HTTP_OPTIONS, handle_options,            nullptr},
+        {"/api/auth/verify", HTTP_POST,    handle_auth_verify_post,   nullptr},
+        {"/api/auth/verify", HTTP_OPTIONS, handle_options,            nullptr},
         {"/api/facts",       HTTP_GET,     handle_facts_get,          nullptr},
         {"/api/facts",       HTTP_POST,    handle_facts_post,         nullptr},
         {"/api/facts",       HTTP_DELETE,  handle_facts_delete,       nullptr},
@@ -333,8 +492,24 @@ bool start(const WebUiConfig& cfg, hdc::HdcMemoryStore* store, WebUiHandlers han
         httpd_register_uri_handler(s_server, &u);
     }
 
-    ESP_LOGI(TAG, "Web Chat UI serving at http://192.168.4.1:%u", cfg.port);
+    ESP_LOGI(TAG, "Web Chat UI serving at http://192.168.4.1:%u (Student PIN: %s)",
+             cfg.port, s_student_pin.empty() ? "OFF" : "ENABLED");
     return true;
+}
+
+bool set_student_pin(const std::string& new_pin) {
+    if (!new_pin.empty() && (new_pin.size() < 4 || new_pin.size() > 16)) {
+        return false;
+    }
+    s_student_pin         = new_pin;
+    s_failed_pin_attempts = 0;
+    s_lockout_until_us    = 0;
+    ESP_LOGI(TAG, "Student Lock PIN updated (%s)", s_student_pin.empty() ? "DISABLED" : "ENABLED");
+    return true;
+}
+
+bool is_pin_enabled() {
+    return !s_student_pin.empty();
 }
 
 void stop() {

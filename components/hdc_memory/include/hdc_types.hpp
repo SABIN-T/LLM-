@@ -84,6 +84,7 @@ struct StoreConfig {
     size_t auto_compact_min_dead    = 32;     ///< Min dead WAL records before auto-compaction
     float  auto_compact_dead_ratio  = 0.30f;  ///< Compact when dead / total_records exceeds ratio
     bool   fsync_on_write           = true;   ///< Flush WAL to flash on every add/delete
+    bool   encrypt_wal              = true;   ///< Hardware AES-256-CTR encryption of LittleFS notes at rest
     std::string wal_path            = "/littlefs/facts.wal"; ///< Persistence file path (empty = RAM-only)
 };
 

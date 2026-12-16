@@ -18,7 +18,7 @@ namespace hdc {
 
 HdcMemoryStore::HdcMemoryStore(StoreConfig store_cfg, EncoderConfig enc_cfg)
     : config_(std::move(store_cfg)), encoder_(enc_cfg) {
-    storage_.configure(config_.wal_path, config_.fsync_on_write);
+    storage_.configure(config_.wal_path, config_.fsync_on_write, config_.encrypt_wal);
 #if defined(ESP_PLATFORM)
     mutex_handle_ = static_cast<void*>(xSemaphoreCreateMutex());
 #else

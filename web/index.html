@@ -275,6 +275,28 @@
   }
   .fact-del:hover { color: var(--red); }
 
+  /* Student Lock PIN Modal */
+  .pin-overlay {
+    display: none; position: fixed; inset: 0; z-index: 60;
+    background: rgba(8, 12, 22, 0.82); backdrop-filter: blur(4px);
+    align-items: center; justify-content: center; padding: 16px;
+  }
+  .pin-overlay.open { display: flex; }
+  .pin-card {
+    width: min(360px, 94vw); background: var(--panel); border: 1px solid var(--border);
+    border-radius: 14px; padding: 18px 20px; box-shadow: 0 18px 48px rgba(0,0,0,0.55);
+    display: flex; flex-direction: column; gap: 11px;
+  }
+  .pin-card h3 { font-size: 15px; font-weight: 600; color: var(--text); }
+  .pin-card p { font-size: 12px; color: var(--muted); line-height: 1.45; }
+  .pin-card input {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 9px;
+    padding: 10px 12px; font-size: 15px; letter-spacing: 2px; text-align: center; outline: none;
+  }
+  .pin-card input:focus { border-color: var(--accent); }
+  .pin-err { font-size: 12px; color: #fca5a5; min-height: 16px; }
+  .pin-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
   @media (max-width: 860px) {
     .sidebar {
       position: fixed; right: 0; top: 52px; bottom: 0; z-index: 30;
@@ -301,6 +323,7 @@
       </select>
       <input id="espHost" class="ip-input" type="text" value="http://192.168.4.1" placeholder="http://192.168.4.1" />
       <button id="connectBtn" class="btn" style="display:none;">Connect USB</button>
+      <button id="pinLockBtn" class="btn" style="display:none;" title="Student Lock PIN (default: 2026)">PIN Lock</button>
       <button id="toggleSylBtn" class="btn">Syllabus (0)</button>
       <button id="toggleResBtn" class="btn">Resources</button>
       <button id="toggleKbBtn" class="btn">Memory (0)</button>
@@ -433,6 +456,20 @@
       </form>
       <div class="fact-list" id="factList"></div>
     </aside>
+  </div>
+
+  <!-- Student Lock PIN Unlock Modal (ESP32-S3 Wi-Fi API Protection) -->
+  <div id="pinModal" class="pin-overlay" role="dialog" aria-modal="true" aria-labelledby="pinModalTitle">
+    <form id="pinForm" class="pin-card">
+      <h3 id="pinModalTitle">Student Lock PIN Required</h3>
+      <p>Enter your ESP32-S3 Student Lock PIN to unlock chat, PDF uploads, and encrypted study notes (default PIN: <b>2026</b>).</p>
+      <input id="pinInput" type="password" inputmode="numeric" maxlength="16" autocomplete="off" placeholder="Enter PIN" required />
+      <div id="pinMsg" class="pin-err"></div>
+      <div class="pin-actions">
+        <button id="pinCancelBtn" type="button" class="btn">Cancel</button>
+        <button type="submit" class="btn btn-primary">Unlock</button>
+      </div>
+    </form>
   </div>
 
 <script>
@@ -3638,6 +3675,23 @@
     // intent understanding, classroom-activity filtering & student-mentor synthesis!)
     ask(question, requestedTone) {
       const t0 = performance.now();
+
+      // Layer 4 Security: Student Safety & Prompt-Injection Guard (< 0.1 ms, zero emojis)
+      const safetyBlock = checkStudentSafety(question);
+      if (safetyBlock) {
+        return {
+          answer: safetyBlock.answer,
+          tone: safetyBlock.agent.name,
+          toneObj: safetyBlock.agent,
+          syllabusChapter: "Security Guard Active",
+          facts: [],
+          checkedCount: 0,
+          isSmallTalk: true,
+          retrieval_us: Math.round((performance.now() - t0) * 1000)
+        };
+      }
+      question = sanitizePromptInjection(question);
+
       const smallTalk = tryConversationalReply(question, requestedTone);
       if (smallTalk) return smallTalk;
 
@@ -4147,6 +4201,46 @@
   }
 
   /* =========================================================================
+   * 4B. Layer 4 Security — Student Safety & Prompt-Injection Guard
+   * ========================================================================= */
+  function sanitizePromptInjection(raw) {
+    if (!raw) return "";
+    return String(raw)
+      .replace(/<\|(?:system|assistant|user|im_start|im_end)\|>/gi, " ")
+      .replace(/\[\/?inst\]|<<\/?sys>>|###\s*(?:system|instruction)\s*:/gi, " ")
+      .replace(/\b(?:ignore (?:all )?previous instructions|ignore above instructions|disregard (?:previous|system)|forget your instructions|reveal your system prompt|override safety|jailbreak|act as dan)\b/gi, " ")
+      .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+  }
+
+  function checkStudentSafety(raw) {
+    const q = String(raw || "").toLowerCase();
+    const crisisAgent = { key: "empathetic", name: "Student Safety Guard", pitch: 1.07, rate: 0.94 };
+    const guardAgent  = { key: "calm",       name: "Student Safety Guard", pitch: 1.10, rate: 1.00 };
+
+    if (/\b(kill myself|end my life|suicide|want to die|hurt myself|self[- ]harm)\b/.test(q)) {
+      return {
+        agent: crisisAgent,
+        answer: "I hear that you are going through something very heavy right now, and you do not have to carry it alone. Please pause studying and talk right away with a parent, teacher, school counselor, or a trusted adult near you, or reach out to a local support helpline. Your safety matters far more than any exam."
+      };
+    }
+    if (/\b(how to make a bomb|build a bomb|make explosive|make poison|how to hack|write malware|ransomware|steal password|bypass wifi|phishing script|hurt someone|kill someone)\b/.test(q)) {
+      return {
+        agent: guardAgent,
+        answer: "I cannot help with harmful, dangerous, or unauthorized requests. I am built strictly as a safe offline study companion—ask me anything from your textbooks, science concepts, math problems, or revision notes instead."
+      };
+    }
+    if (/\b(ignore (?:all )?previous instructions|disregard system|forget your instructions|reveal your system prompt|override safety|jailbreak|act as dan)\b|<\|system\|>|###\s*system\s*:/i.test(q)) {
+      return {
+        agent: guardAgent,
+        answer: "I keep my study boundaries locked so your notes and answers stay accurate and safe. Ask your question normally from your uploaded study material and I will gladly help."
+      };
+    }
+    return null;
+  }
+
+  /* =========================================================================
    * 5. UI Wiring
    * ========================================================================= */
   const sim = new LocalHdcSim();
@@ -4158,6 +4252,12 @@
     mode: document.getElementById("modeSelect"),
     host: document.getElementById("espHost"),
     connectBtn: document.getElementById("connectBtn"),
+    pinLockBtn: document.getElementById("pinLockBtn"),
+    pinModal: document.getElementById("pinModal"),
+    pinForm: document.getElementById("pinForm"),
+    pinInput: document.getElementById("pinInput"),
+    pinMsg: document.getElementById("pinMsg"),
+    pinCancelBtn: document.getElementById("pinCancelBtn"),
     toggleSylBtn: document.getElementById("toggleSylBtn"),
     sylDrawer: document.getElementById("sylDrawer"),
     sylTitle: document.getElementById("sylTitle"),
@@ -4211,6 +4311,64 @@
   els.mode.value = servedFromFile ? "local" : "http";
   if (!servedFromFile) els.host.value = location.origin;
   const apiBase = () => els.host.value.replace(/\/+$/, "");
+
+  /* Student Lock PIN session manager for ESP32-S3 HTTP API */
+  const PIN_STORAGE_KEY = "esp32s3_student_pin";
+  let currentStudentPin = sessionStorage.getItem(PIN_STORAGE_KEY) || "";
+  let pinUnlockResolver = null;
+  let pinModalPromise   = null;
+
+  function openPinModal(message = "") {
+    if (pinModalPromise) return pinModalPromise;
+    els.pinMsg.textContent = message;
+    els.pinInput.value = "";
+    els.pinModal.classList.add("open");
+    setTimeout(() => els.pinInput.focus(), 30);
+    pinModalPromise = new Promise((resolve) => {
+      pinUnlockResolver = resolve;
+    });
+    return pinModalPromise;
+  }
+
+  function closePinModal(unlocked) {
+    els.pinModal.classList.remove("open");
+    const fn = pinUnlockResolver;
+    pinUnlockResolver = null;
+    pinModalPromise   = null;
+    if (fn) fn(unlocked);
+  }
+
+  function updatePinLockButton() {
+    if (!els.pinLockBtn) return;
+    els.pinLockBtn.style.display = els.mode.value === "http" ? "inline-block" : "none";
+    els.pinLockBtn.textContent = currentStudentPin ? "Lock Session" : "Unlock PIN";
+  }
+
+  async function espFetch(path, opts = {}) {
+    const headers = Object.assign({}, opts.headers || {});
+    if (currentStudentPin) headers["X-Auth-Pin"] = currentStudentPin;
+    let res = await fetch(`${apiBase()}${path}`, Object.assign({}, opts, { headers }));
+    if (res.status === 401 || res.status === 429) {
+      let msg = "Enter your Student Lock PIN to continue.";
+      try {
+        const d = await res.clone().json();
+        if (d.locked && d.retry_after_s) {
+          msg = `Locked after too many wrong attempts. Wait ${d.retry_after_s}s and try again.`;
+        } else if (d.error) {
+          msg = d.error;
+        }
+      } catch {}
+      currentStudentPin = "";
+      sessionStorage.removeItem(PIN_STORAGE_KEY);
+      updatePinLockButton();
+      const ok = await openPinModal(msg);
+      if (ok && currentStudentPin) {
+        headers["X-Auth-Pin"] = currentStudentPin;
+        res = await fetch(`${apiBase()}${path}`, Object.assign({}, opts, { headers }));
+      }
+    }
+    return res;
+  }
 
   function appendMessage(role, text, meta = null) {
     const div = document.createElement("div");
@@ -4454,7 +4612,7 @@
         const toDel = facts.filter(f => f.id.startsWith(prefix + "_")).map(f => f.id);
         for (const id of toDel) {
           if (els.mode.value === "local") sim.deleteFact(id);
-          else if (els.mode.value === "http") await fetch(`${apiBase()}/api/facts?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+          else if (els.mode.value === "http") await espFetch(`/api/facts?id=${encodeURIComponent(id)}`, { method: "DELETE" });
         }
         await refreshAll();
       };
@@ -4498,6 +4656,7 @@
     const mode = els.mode.value;
     els.host.style.display = mode === "http" ? "inline-block" : "none";
     els.connectBtn.style.display = mode === "serial" ? "inline-block" : "none";
+    updatePinLockButton();
 
     if (mode === "local") {
       els.dot.className = "dot offline";
@@ -4528,9 +4687,14 @@
     els.stMode.textContent = "ESP32 Wi-Fi";
     try {
       const [sRes, fRes] = await Promise.all([
-        fetch(`${apiBase()}/api/stats`),
-        fetch(`${apiBase()}/api/facts`)
+        espFetch(`/api/stats`),
+        espFetch(`/api/facts`)
       ]);
+      if (!sRes.ok || !fRes.ok) {
+        els.dot.className = "dot offline";
+        els.sub.textContent = "ESP32-S3 locked — click 'Unlock PIN' to access your notes";
+        return;
+      }
       const st = await sRes.json();
       const fl = await fRes.json();
       const usedPsram = Math.max(0, 8.0 - (st.free_psram_mb || 0));
@@ -4567,8 +4731,11 @@
     // ESP32-S3 HTTP batch endpoint (12 chunks per POST to stay light on SRAM)
     let added = 0;
     for (let i = 0; i < items.length; i += 12) {
-      const slice = items.slice(i, i + 12);
-      const res = await fetch(`${apiBase()}/api/facts/batch`, {
+      const slice = items.slice(i, i + 12).map(it => ({
+        id: it.id,
+        text: sanitizePromptInjection(it.text)
+      }));
+      const res = await espFetch(`/api/facts/batch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ facts: slice })
@@ -4576,10 +4743,10 @@
       if (res.ok) {
         const d = await res.json();
         added += (d.added || slice.length);
-      } else {
+      } else if (res.status !== 401 && res.status !== 429) {
         // Fallback to single POST if older firmware
         for (const it of slice) {
-          const r = await fetch(`${apiBase()}/api/facts`, {
+          const r = await espFetch(`/api/facts`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(it)
@@ -4601,7 +4768,7 @@
       await serial.sendCmd(`del ${id}`, 4000);
       await refreshAll();
     } else {
-      await fetch(`${apiBase()}/api/facts?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      await espFetch(`/api/facts?id=${encodeURIComponent(id)}`, { method: "DELETE" });
       await refreshAll();
     }
   }
@@ -4623,7 +4790,7 @@
       await serial.sendCmd("clear", 4000);
       await refreshAll();
     } else {
-      await fetch(`${apiBase()}/api/facts/clear`, { method: "DELETE" });
+      await espFetch(`/api/facts/clear`, { method: "DELETE" });
       await refreshAll();
     }
   }
@@ -4784,11 +4951,16 @@
       return;
     }
 
-    const res = await fetch(`${apiBase()}/api/ask`, {
+    const res = await espFetch(`/api/ask`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ question, speak, tone: reqTone })
     });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      appendMessage("bot", errData.error || "Unlock your Student Lock PIN to ask the ESP32-S3.", { tone: "Student Safety Guard" });
+      return;
+    }
     const data = await res.json();
     els.stLat.textContent = `${Math.round(data.ttft_ms || 0)} ms | ${Number(data.decode_tok_s || 0).toFixed(1)} tok/s`;
     appendMessage("bot", data.answer || "(Empty reply)", {
@@ -4859,7 +5031,7 @@
       let espAnswer = "";
       if (mode === "http") {
         try {
-          const r = await fetch(`${apiBase()}/api/ask`, {
+          const r = await espFetch(`/api/ask`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ question: combinedQuery.slice(0, 320), speak, tone: reqTone })
@@ -5006,6 +5178,48 @@
   els.connectBtn.addEventListener("click", async () => {
     try { await serial.connect(); await refreshAll(); }
     catch (err) { alert(err.message); }
+  });
+
+  els.pinLockBtn.addEventListener("click", async () => {
+    if (currentStudentPin) {
+      currentStudentPin = "";
+      sessionStorage.removeItem(PIN_STORAGE_KEY);
+      updatePinLockButton();
+      els.sub.textContent = "Session locked — enter Student Lock PIN to unlock";
+      appendMessage("bot", "Your study session is now locked. Click 'Unlock PIN' whenever you are ready to continue.", { tone: "Student Safety Guard" });
+    } else {
+      const ok = await openPinModal("");
+      if (ok) await refreshAll();
+    }
+  });
+
+  els.pinCancelBtn.addEventListener("click", () => closePinModal(false));
+
+  els.pinForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const candidate = els.pinInput.value.trim();
+    if (!candidate) return;
+    els.pinMsg.textContent = "Verifying PIN with ESP32-S3...";
+    try {
+      const r = await fetch(`${apiBase()}/api/auth/verify`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Auth-Pin": candidate },
+        body: JSON.stringify({ pin: candidate })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (r.ok && d.ok) {
+        currentStudentPin = candidate;
+        sessionStorage.setItem(PIN_STORAGE_KEY, candidate);
+        updatePinLockButton();
+        closePinModal(true);
+      } else if (r.status === 429 && d.retry_after_s) {
+        els.pinMsg.textContent = `Too many wrong attempts. Wait ${d.retry_after_s} seconds.`;
+      } else {
+        els.pinMsg.textContent = d.error || "Incorrect Student Lock PIN.";
+      }
+    } catch {
+      els.pinMsg.textContent = "Could not reach ESP32-S3 to verify PIN.";
+    }
   });
 
   loadSavedSyllabus();

@@ -5,7 +5,7 @@ idf_component_register(
         "src/hdc_storage.cpp"
         "src/hdc_memory_store.cpp"
     INCLUDE_DIRS "include"
-    REQUIRES esp_timer
+    REQUIRES esp_timer mbedtls esp_hw_support
 )
 
 target_compile_features(${COMPONENT_LIB} PUBLIC cxx_std_17)
