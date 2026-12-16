@@ -1,0 +1,35 @@
+# ESP-IDF & PlatformIO build outputs
+build/
+.pio/
+managed_components/
+sdkconfig
+sdkconfig.old
+dependencies.lock
+compile_commands.json
+
+# Python & PyTorch training artifacts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+tools/llm_train/data/
+tools/llm_train/checkpoints/
+tools/llm_train/build/
+tools/voice_train/data/
+tools/voice_train/build/
+
+# Large model binaries (attach to GitHub Releases instead of git commits)
+*.tllm
+*.vmod
+*.pt
+*.pth
+*.onnx
+*.bin
+*.elf
+
+# Local textbooks / personal PDFs & OS junk
+*.pdf
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

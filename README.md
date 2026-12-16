@@ -67,4 +67,4 @@ python tools/voice_train/flash_voice_models.py --port COM3 --model asr_int8.vmod
 ### 4. Connect Offline
 Join Wi-Fi **`ESP32S3-AI-Assistant`** (password: `esp32ai123`) and open **`http://192.168.4.1`**.
 
-See [docs/architecture.md](docs/architecture.md) and [docs/benchmark_plan.md](docs/benchmark_plan.md) for full technical details.
+See [docs/COMPLETE_MANUAL.md](docs/COMPLETE_MANUAL.md) for the complete project & future-use reference manual, [docs/architecture.md](docs/architecture.md), and [docs/benchmark_plan.md](docs/benchmark_plan.md).
