@@ -1,0 +1,432 @@
+"""
+Synthetic Grounded Fact-Rewriting Q&A Dataset Generator for ESP32-S3 TinyLLM.
+
+Generates training & validation JSONL files teaching a 10M-15M parameter transformer to:
+  1. Rewrite retrieved facts into short, fluent spoken answers.
+  2. Ignore irrelevant distractor facts returned in top-k retrieval.
+  3. Refuse cleanly ("I do not have that information in my memory.") when the
+     retrieved facts do not contain the answer (anti-hallucination).
+
+Prompt format (must match components/tiny_llm/src/tiny_llm_runtime.c):
+  <|facts|>
+  - {fact_1}
+  - {fact_2}
+  - {fact_3}
+  <|q|>{question}
+  <|a|>{answer}<|eos|>
+"""
+
+import argparse
+import json
+import random
+from pathlib import Path
+from typing import List, Tuple
+
+ABSTENTION_REPLIES = [
+    "I checked through all of your uploaded study notes carefully, and that topic is not saved yet. Upload that chapter or add a short note and we will study it together.",
+    "Take a breath—it is completely fine to pause when a note is missing. I do not see that information in my memory yet, so add it anytime and I will keep it ready for you.",
+    "I appreciate the question, though that topic is not covered in your stored study notes yet.",
+]
+
+# Student-mentor human-friend behavioral phrasing (strictly NO emojis — patient, encouraging, exam-ready)
+EMPATHETIC_PREFIXES = [
+    "Hey, take a slow breath—this gets way easier once we take it one step at a time. ",
+    "No stress at all—let us break this down calmly together. ",
+    "Totally normal to need a quick review before an exam. ",
+]
+WARM_PREFIXES = [
+    "Nice question—you are really connecting the dots here. ",
+    "Glad you asked that. ",
+    "You are making solid progress—here is the clear idea: ",
+]
+FRIEND_PREFIXES = [
+    "Sure, here is the simple idea: ",
+    "Think of it this way: ",
+    "In plain words, ",
+    "",
+]
+
+
+def make_templates() -> List[Tuple[str, List[str], List[str]]]:
+    """Returns a pool of (fact, [question_variants], [grounded_answer_variants])."""
+    names = ["Alice", "Bob", "Sarah", "David", "Maya", "Liam", "Priya", "Noah", "Elena", "Sam"]
+    rooms = ["workshop", "kitchen", "garage", "living room", "bedroom", "office", "basement", "balcony"]
+    days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    times = ["7:30 AM", "8:15 AM", "9:00 AM", "10:30 AM", "1:00 PM", "3:00 PM", "5:45 PM", "7:00 PM"]
+    codes = ["4419", "7842", "9910", "2058", "6134", "8821", "3507", "1492"]
+    passwords = ["BlueTiger42", "SolarWave99", "PineTree17", "RedFox88", "RiverStone5", "CloudNine23"]
+    pets = [("Cooper", "golden retriever"), ("Milo", "tabby cat"), ("Luna", "beagle"), ("Max", "husky")]
+    items = ["spare keys", "espresso beans", "soldering iron", "first aid kit", "passport", "flash drive"]
+    places = ["top left kitchen cabinet", "blue ceramic pot", "desk drawer", "hallway closet", "red toolbox"]
+    allergies = ["peanuts", "shellfish", "dairy", "gluten", "tree nuts", "strawberries"]
+    temps = ["19", "20", "21", "22", "23", "24"]
+    cities = ["Seattle", "Boston", "Austin", "Denver", "Chicago", "Tokyo", "London", "Berlin"]
+    flights = ["UA402", "DL118", "AA735", "SW209", "BA084"]
+    phones = ["555-0194", "555-0142", "555-0188", "555-0127", "555-0163"]
+    boards = [
+        ("ESP32-S3", "8 MB PSRAM and 16 MB flash"),
+        ("Raspberry Pi Zero", "512 MB RAM and a 1 GHz CPU"),
+        ("STM32H7", "1 MB SRAM and 2 MB flash"),
+    ]
+
+    pool: List[Tuple[str, List[str], List[str]]] = []
+
+    # 1. Wi-Fi passwords
+    for room in rooms:
+        pw = random.choice(passwords)
+        fact = f"The {room} Wi-Fi password is {pw}."
+        qs = [
+            f"What is the {room} wifi password?",
+            f"Tell me the password for the {room} Wi-Fi.",
+            f"Do you know the {room} wifi pass?",
+        ]
+        ans = [
+            f"The {room} Wi-Fi password is {pw}.",
+            f"The password for the {room} Wi-Fi is {pw}.",
+        ]
+        pool.append((fact, qs, ans))
+
+    # 2. Door / gate codes
+    for target in ["front gate", "garage door", "shed lock", "back door", "alarm panel"]:
+        code = random.choice(codes)
+        fact = f"The {target} security code is {code}."
+        qs = [
+            f"What is the {target} code?",
+            f"What is the security PIN for the {target}?",
+        ]
+        ans = [
+            f"The {target} security code is {code}.",
+            f"The code for the {target} is {code}.",
+        ]
+        pool.append((fact, qs, ans))
+
+    # 3. Appointments & meetings
+    for event in ["dentist appointment", "doctor visit", "team standup", "car service", "piano lesson"]:
+        day = random.choice(days)
+        t = random.choice(times)
+        fact = f"The {event} is scheduled for {day} at {t}."
+        qs = [
+            f"When is the {event}?",
+            f"What day and time is my {event}?",
+        ]
+        ans = [
+            f"Your {event} is on {day} at {t}.",
+            f"The {event} is scheduled for {day} at {t}.",
+        ]
+        pool.append((fact, qs, ans))
+
+    # 4. Object locations
+    for item in items:
+        place = random.choice(places)
+        fact = f"The {item} are kept in the {place}." if item.endswith("s") else f"The {item} is stored in the {place}."
+        qs = [
+            f"Where is the {item}?" if not item.endswith("s") else f"Where are the {item}?",
+            f"Where did I put the {item}?",
+        ]
+        ans = [
+            f"The {item} are in the {place}." if item.endswith("s") else f"The {item} is in the {place}.",
+            f"You stored the {item} in the {place}.",
+        ]
+        pool.append((fact, qs, ans))
+
+    # 5. Allergies & people
+    for name in names:
+        allergy = random.choice(allergies)
+        fact = f"{name} is allergic to {allergy}."
+        qs = [
+            f"What is {name} allergic to?",
+            f"Does {name} have any food allergies?",
+        ]
+        ans = [
+            f"{name} is allergic to {allergy}.",
+            f"{name} has an allergy to {allergy}.",
+        ]
+        pool.append((fact, qs, ans))
+
+        phone = random.choice(phones)
+        fact2 = f"{name}'s phone number is {phone}."
+        qs2 = [f"What is {name}'s phone number?", f"How do I call {name}?"]
+        ans2 = [f"{name}'s phone number is {phone}."]
+        pool.append((fact2, qs2, ans2))
+
+    # 6. Pets
+    for pet_name, breed in pets:
+        fact = f"My {breed} is named {pet_name}."
+        qs = [f"What is my {breed}'s name?", "What is my pet's name?"]
+        ans = [f"Your {breed} is named {pet_name}.", f"Your pet's name is {pet_name}."]
+        pool.append((fact, qs, ans))
+
+    # 7. Thermostat / temperatures
+    for room in rooms[:5]:
+        temp = random.choice(temps)
+        fact = f"Set the {room} thermostat to {temp} degrees Celsius at night."
+        qs = [
+            f"What temperature should the {room} thermostat be set to?",
+            f"What is the night temperature for the {room}?",
+        ]
+        ans = [
+            f"The {room} thermostat should be set to {temp} degrees Celsius at night.",
+            f"Set the {room} thermostat to {temp} degrees Celsius.",
+        ]
+        pool.append((fact, qs, ans))
+
+    # 8. Flights
+    for fl in flights:
+        city = random.choice(cities)
+        t = random.choice(times)
+        term = random.choice(["A", "B", "C"])
+        fact = f"Flight {fl} to {city} departs from Terminal {term} at {t}."
+        qs = [
+            f"When does flight {fl} to {city} depart?",
+            f"Which terminal is flight {fl} leaving from?",
+        ]
+        ans = [
+            f"Flight {fl} to {city} departs from Terminal {term} at {t}.",
+        ]
+        pool.append((fact, qs, ans))
+
+    # 9. Hardware specs
+    for board, spec in boards:
+        fact = f"The {board} board has {spec}."
+        qs = [f"What are the memory specs of the {board}?", f"How much memory does the {board} have?"]
+        ans = [f"The {board} board has {spec}."]
+        pool.append((fact, qs, ans))
+
+    # 10. Recurring chores / schedules
+    for chore in ["trash pickup", "recycling collection", "watering the tomato plants", "taking vitamin D3"]:
+        day = random.choice(days)
+        fact = f"Schedule for {chore} is every {day} morning."
+        qs = [f"When is {chore}?", f"Which day is {chore}?"]
+        ans = [f"{chore.capitalize()} is every {day} morning."]
+        pool.append((fact, qs, ans))
+
+    # 11. Science / textbook multi-fact synthesis & paraphrasing (teaches natural rewriting, not verbatim copy)
+    science_topics = [
+        (
+            "Oscillation is the periodic to-and-fro motion of a body about its equilibrium position.",
+            "The magnitude of maximum displacement to one side from equilibrium is called amplitude.",
+            ["What is oscillation?", "Explain oscillation.", "Oscillation"],
+            [
+                "Oscillation is the repeated back-and-forth movement of an object around its resting balance point, and the farthest distance it moves to one side is its amplitude.",
+                "In simple terms, oscillation refers to steady back-and-forth motion around a central resting position, with its widest swing called the amplitude.",
+            ],
+        ),
+        (
+            "Frequency is the number of complete oscillations occurring in one second.",
+            "The SI unit of frequency is hertz (Hz).",
+            ["What is frequency?", "Define frequency.", "Frequency"],
+            [
+                "Frequency tells you how many full cycles happen every second, and it is measured in hertz.",
+                "Frequency refers to the count of complete back-and-forth cycles per second, measured in the unit hertz.",
+            ],
+        ),
+        (
+            "Refraction is the bending of light when it passes obliquely from one medium to another.",
+            "Light bends because its speed changes in different media.",
+            ["What is refraction?", "Why does refraction happen?", "Refraction"],
+            [
+                "Refraction is the change in direction of light as it enters a different material at an angle, which happens because light travels at different speeds in different media.",
+            ],
+        ),
+        (
+            "Ohm's law states that voltage equals current multiplied by resistance (V = I * R).",
+            "At constant voltage, increasing resistance lowers electric current.",
+            ["What is Ohm's law?", "What if resistance increases? (ohm's law)", "Explain Ohm's law simpler"],
+            [
+                "Ohm's law links voltage, current, and resistance through V = I * R, so if you raise resistance while keeping voltage steady, less current can flow.",
+                "In plain words, resistance pushes back against electric current, so higher resistance at the same voltage means smaller current.",
+            ],
+        ),
+        (
+            "The time period of a simple pendulum depends on the square root of its length, not on the mass of its bob.",
+            "Time period T and frequency f are inversely related: T = 1 / f.",
+            ["What happens if pendulum length increases?", "What if frequency doubles? (oscillation)", "What is its formula? (time period)"],
+            [
+                "Making a pendulum longer increases its time period so it swings more slowly, and since T = 1 / f, doubling frequency cuts the time period in half.",
+            ],
+        ),
+        (
+            "Persistence of vision is the phenomenon where the visual impression of an object remains on the retina for about 1/16 of a second after the object is removed.",
+            "Cinema and flipbooks rely on persistence of vision to create smooth motion.",
+            ["What is persistence of vision?", "Explain simpler (persistence of vision)", "Short version (persistence of vision)"],
+            [
+                "Persistence of vision means your eye keeps an image on the retina for roughly one sixteenth of a second even after the object disappears, which is why rapid still frames look like smooth motion.",
+            ],
+        ),
+        (
+            "Newton's second law states that net force equals mass multiplied by acceleration (F = m * a).",
+            "The SI unit of force is the newton (N).",
+            ["What is Newton's second law?", "What is its unit? (force)", "What if mass doubles with the same force?"],
+            [
+                "Newton's second law says net force equals mass times acceleration (F = m * a), measured in newtons, so doubling mass under the same force cuts acceleration in half.",
+            ],
+        ),
+        (
+            "Pressure equals force divided by surface area (P = F / A), measured in pascals (Pa).",
+            "Reducing the contact area under the same force increases pressure sharply.",
+            ["What is pressure?", "What if area decreases? (pressure)", "What is its SI unit? (pressure)"],
+            [
+                "Pressure is the force spread over a surface area (P = F / A) measured in pascals, so making the contact area smaller concentrates the force and raises pressure.",
+            ],
+        ),
+    ]
+    for f1, f2, qs, ans in science_topics:
+        pool.append((f"{f1} {f2}", qs, ans))
+
+    # 11B. Syllabus & Book Metadata grounded Q&A
+    syllabus_samples = [
+        (
+            "Textbook Metadata: Subject is Physics. Class 10 (Standard X) Part 1. Board/Publisher: SCERT Kerala.",
+            ["Which class physics textbook is this?", "What board is this textbook from?", "Tell me about this book."],
+            [
+                "This is the SCERT Kerala Physics textbook for Class 10 (Standard X), Part 1.",
+                "From your saved textbook metadata, this is Class 10 (Standard X) Physics published by SCERT Kerala.",
+            ],
+        ),
+        (
+            "Syllabus for Physics Class 10: 1. Wave Motion; 2. Effects of Electric Current; 3. Refraction of Light.",
+            ["Show my full syllabus.", "What chapters are in my syllabus?", "Make a study plan from my syllabus."],
+            [
+                "Your saved Physics syllabus covers three main chapters: 1. Wave Motion, 2. Effects of Electric Current, and 3. Refraction of Light. Take them one chapter at a time—definitions first, then practice problems.",
+            ],
+        ),
+    ]
+    for fact, qs, ans in syllabus_samples:
+        pool.append((fact, qs, ans))
+
+    # 11C. Multi-turn follow-up & compare Q&A (teaches conversational continuity on ESP32-S3)
+    followup_samples = [
+        (
+            "Frequency is the number of oscillations per second (Hz). Amplitude is the maximum displacement from the equilibrium position (m).",
+            ["What is the difference between frequency and amplitude?", "Compare frequency and amplitude."],
+            [
+                "Frequency measures how many full cycles happen every second in hertz, while amplitude measures how far the object swings from its resting balance point.",
+            ],
+        ),
+        (
+            "Time period is the time taken to complete one full oscillation, measured in seconds (s).",
+            ["What is its unit? (time period)", "Tell me more (time period)", "In one line (time period)"],
+            [
+                "Sticking with time period, it is the time needed for one complete oscillation and its SI unit is the second (s).",
+            ],
+        ),
+    ]
+    for fact, qs, ans in followup_samples:
+        pool.append((fact, qs, ans))
+
+    # 12. Everyday student small talk (greetings, check-ins, encouragement — zero emojis)
+    casual_chats = [
+        (["Hi", "Hello", "Hey there"], [
+            "Hello. Good to see you here. What subject are we studying today?",
+            "Hey there. I am right here and ready whenever you want to start studying.",
+        ]),
+        (["How are you?", "What's up?"], [
+            "I am doing well and ready to help. How are you feeling about your studies today?",
+        ]),
+        (["I am tired", "I am stressed about my exam"], [
+            "Take a slow breath. Exam pressure makes everything feel heavier than it is—let us tackle just one small topic calmly together.",
+        ]),
+        (["Thanks", "Thank you"], [
+            "You are very welcome. Keep going—you are making steady progress.",
+        ]),
+        (["Bye", "Good night"], [
+            "Take care and rest well. All of your study notes stay safely saved here whenever you return.",
+        ]),
+    ]
+    for qs, ans in casual_chats:
+        pool.append(("(casual conversation — no specific fact needed)", qs, ans))
+
+    return pool
+
+
+def format_prompt(facts: List[str], question: str) -> str:
+    lines = ["<|facts|>"]
+    for f in facts:
+        lines.append(f"- {f}")
+    lines.append(f"<|q|>{question}")
+    lines.append("<|a|>")
+    return "\n".join(lines)
+
+
+def generate_examples(num_samples: int, seed: int, abstention_rate: float = 0.20) -> List[dict]:
+    random.seed(seed)
+    examples: List[dict] = []
+
+    # Refresh randomized template values periodically to maximize lexical diversity
+    pool = []
+    for _ in range(max(1, num_samples // 40)):
+        pool.extend(make_templates())
+
+    for _ in range(num_samples):
+        is_unanswerable = random.random() < abstention_rate
+        target = random.choice(pool)
+        distractors = random.sample(pool, k=3)
+        distractor_facts = [d[0] for d in distractors if d[0] != target[0]][:2]
+
+        question = random.choice(target[1])
+
+        if is_unanswerable:
+            # Retrieved facts do NOT contain the target fact -> teach strict, empathetic abstention!
+            k_facts = random.randint(1, 3)
+            facts = [d[0] for d in random.sample(pool, k=k_facts + 1) if d[0] != target[0]][:k_facts]
+            answer = random.choice(ABSTENTION_REPLIES)
+        else:
+            # Mix target fact with 0..2 distractors in random position
+            n_dist = random.randint(0, 2)
+            facts = [target[0]] + distractor_facts[:n_dist]
+            random.shuffle(facts)
+            base_ans = random.choice(target[2])
+            # Add natural emoji-free emotional behavior variations (~45% of samples)
+            r = random.random()
+            if r < 0.18:
+                question = "I forgot and I am stressed, " + question[0].lower() + question[1:]
+                answer = random.choice(EMPATHETIC_PREFIXES) + base_ans
+            elif r < 0.38:
+                question = "Thanks so much, " + question[0].lower() + question[1:]
+                answer = random.choice(WARM_PREFIXES) + base_ans
+            elif r < 0.60:
+                answer = random.choice(FRIEND_PREFIXES) + base_ans
+            else:
+                answer = base_ans
+
+        examples.append({
+            "prompt": format_prompt(facts, question),
+            "answer": answer,
+            "grounded": not is_unanswerable,
+        })
+
+    return examples
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate grounded fact-rewriting Q&A dataset.")
+    parser.add_argument("--out_dir", type=Path, default=Path("data"))
+    parser.add_argument("--train_samples", type=int, default=40000)
+    parser.add_argument("--val_samples", type=int, default=2000)
+    parser.add_argument("--abstention_rate", type=float, default=0.20)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    train_data = generate_examples(args.train_samples, args.seed, args.abstention_rate)
+    val_data = generate_examples(args.val_samples, args.seed + 1000, args.abstention_rate)
+
+    train_path = args.out_dir / "train.jsonl"
+    val_path = args.out_dir / "val.jsonl"
+
+    with train_path.open("w", encoding="utf-8") as f:
+        for row in train_data:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    with val_path.open("w", encoding="utf-8") as f:
+        for row in val_data:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    print(f"Wrote {len(train_data)} train examples -> {train_path}")
+    print(f"Wrote {len(val_data)} val examples   -> {val_path}")
+    print("\nSample training example:")
+    print(train_data[0]["prompt"] + train_data[0]["answer"] + "<|eos|>")
+
+
+if __name__ == "__main__":
+    main()

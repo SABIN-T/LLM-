@@ -1,0 +1,8 @@
+# ESP32-S3 N16R8 (16 MB Flash) Partition Table
+# Name,        Type, SubType,  Offset,   Size,       Flags
+nvs,           data, nvs,      0x9000,   0x6000,
+phy_init,      data, phy,      0xf000,   0x1000,
+factory,       app,  factory,  0x10000,  0x180000,
+memory,        data, littlefs, ,         0x180000,
+voice_models,  data, 0x40,     ,         0x1E0000,
+llm_weights,   data, 0x41,     ,         0xAE0000,

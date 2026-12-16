@@ -1,0 +1,195 @@
+"""
+PyTorch training & grounded Q&A fine-tuning script for ESP32-S3 TinyLlama.
+
+Trains a TinyLlama model (default: 11m preset, ~5.9 MB at Q4_0) with loss strictly
+masked to the `<|a|> ... <|eos|>` answer span so the model learns to:
+  - Fluently rewrite retrieved facts into concise spoken answers
+  - Ignore irrelevant distractor facts
+  - Refuse cleanly when the answer is missing from retrieved facts
+
+Usage:
+  python generate_dataset.py
+  python train_tokenizer.py
+  python train.py --preset 11m --epochs 6 --batch_size 64
+"""
+
+import argparse
+import json
+import math
+from pathlib import Path
+from typing import List, Tuple
+
+import torch
+from torch.utils.data import DataLoader, Dataset
+from tokenizers import Tokenizer
+from tqdm import tqdm
+
+from model import PRESETS, TinyLlama, TinyLlamaConfig
+
+
+class GroundedQaDataset(Dataset):
+    def __init__(self, jsonl_path: Path, tokenizer: Tokenizer, max_seq_len: int):
+        self.samples: List[Tuple[List[int], List[int]]] = []
+        self.max_seq_len = max_seq_len
+        self.pad_id = tokenizer.token_to_id("<|pad|>")
+        self.bos_id = tokenizer.token_to_id("<|bos|>")
+        self.eos_id = tokenizer.token_to_id("<|eos|>")
+
+        with jsonl_path.open("r", encoding="utf-8") as f:
+            for line in f:
+                row = json.loads(line)
+                prompt_ids = [self.bos_id] + tokenizer.encode(row["prompt"]).ids
+                answer_ids = tokenizer.encode(row["answer"]).ids + [self.eos_id]
+
+                full_ids = (prompt_ids + answer_ids)[:max_seq_len]
+                # Causal LM shift: input = full[:-1], target = full[1:]
+                # Mask prompt tokens with -100 so loss focuses 100% on faithful answer generation.
+                inp = full_ids[:-1]
+                tgt = full_ids[1:]
+                prompt_mask_len = max(0, len(prompt_ids) - 1)
+                for i in range(min(prompt_mask_len, len(tgt))):
+                    tgt[i] = -100
+                self.samples.append((inp, tgt))
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        inp, tgt = self.samples[idx]
+        pad_len = (self.max_seq_len - 1) - len(inp)
+        if pad_len > 0:
+            inp = inp + [self.pad_id] * pad_len
+            tgt = tgt + [-100] * pad_len
+        return torch.tensor(inp, dtype=torch.long), torch.tensor(tgt, dtype=torch.long)
+
+
+@torch.no_grad()
+def evaluate(model: TinyLlama, loader: DataLoader, device: torch.device) -> float:
+    model.eval()
+    total_loss = 0.0
+    steps = 0
+    for x, y in loader:
+        x, y = x.to(device), y.to(device)
+        _, loss = model(x, y)
+        total_loss += float(loss.item())
+        steps += 1
+    model.train()
+    return total_loss / max(1, steps)
+
+
+@torch.no_grad()
+def preview_generations(model: TinyLlama, tokenizer: Tokenizer, device: torch.device) -> None:
+    bos_id = tokenizer.token_to_id("<|bos|>")
+    eos_id = tokenizer.token_to_id("<|eos|>")
+    tests = [
+        (
+            "<|facts|>\n- The workshop Wi-Fi password is BlueTiger42.\n- My dog is named Cooper.\n"
+            "<|q|>What is the workshop wifi password?\n<|a|>"
+        ),
+        (
+            "<|facts|>\n- The dentist appointment is scheduled for Thursday at 3 PM.\n"
+            "<|q|>What is the front gate security code?\n<|a|>"
+        ),
+    ]
+    print("\n--- Validation Generation Samples ---")
+    for prompt in tests:
+        ids = [bos_id] + tokenizer.encode(prompt).ids
+        x = torch.tensor([ids], dtype=torch.long, device=device)
+        out = model.generate(x, max_new_tokens=36, eos_id=eos_id, temperature=0.0)
+        gen_ids = out[0, len(ids) :].tolist()
+        if eos_id in gen_ids:
+            gen_ids = gen_ids[: gen_ids.index(eos_id)]
+        print("Q:", prompt.split("<|q|>")[1].split("\n<|a|>")[0])
+        print("A:", tokenizer.decode(gen_ids, skip_special_tokens=True))
+    print("-------------------------------------\n")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Train grounded TinyLlama for ESP32-S3.")
+    parser.add_argument("--preset", choices=list(PRESETS.keys()), default="11m")
+    parser.add_argument("--train_data", type=Path, default=Path("data/train.jsonl"))
+    parser.add_argument("--val_data", type=Path, default=Path("data/val.jsonl"))
+    parser.add_argument("--tokenizer", type=Path, default=Path("data/tokenizer.json"))
+    parser.add_argument("--init_from", type=Path, default=None, help="Optional pretrained .pt checkpoint")
+    parser.add_argument("--out_dir", type=Path, default=Path("checkpoints"))
+    parser.add_argument("--epochs", type=int, default=6)
+    parser.add_argument("--batch_size", type=int, default=64)
+    parser.add_argument("--lr", type=float, default=6e-4)
+    parser.add_argument("--weight_decay", type=float, default=0.05)
+    args = parser.parse_args()
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    tokenizer = Tokenizer.from_file(str(args.tokenizer))
+
+    cfg: TinyLlamaConfig = PRESETS[args.preset]
+    cfg.vocab_size = tokenizer.get_vocab_size()
+    model = TinyLlama(cfg).to(device)
+
+    if args.init_from is not None:
+        ckpt = torch.load(args.init_from, map_location=device)
+        model.load_state_dict(ckpt["model_state_dict"])
+        print(f"Loaded initial weights from {args.init_from}")
+
+    n_params = model.num_parameters()
+    est_q4_mb = (n_params * 18.0 / 32.0) / (1024.0 * 1024.0)
+    print(f"Model preset={args.preset} | params={n_params:,} | est Q4_0 flash={est_q4_mb:.2f} MB | device={device}")
+
+    train_ds = GroundedQaDataset(args.train_data, tokenizer, cfg.max_seq_len)
+    val_ds = GroundedQaDataset(args.val_data, tokenizer, cfg.max_seq_len)
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=True)
+    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False)
+
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay, betas=(0.9, 0.95))
+    total_steps = args.epochs * len(train_loader)
+    warmup_steps = max(1, int(0.05 * total_steps))
+
+    def lr_lambda(step: int) -> float:
+        if step < warmup_steps:
+            return float(step + 1) / float(warmup_steps)
+        progress = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+        return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
+    use_amp = device.type == "cuda"
+    amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
+    scaler = torch.cuda.amp.GradScaler(enabled=(use_amp and amp_dtype == torch.float16))
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    best_val_loss = float("inf")
+
+    for epoch in range(1, args.epochs + 1):
+        model.train()
+        pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{args.epochs}")
+        for x, y in pbar:
+            x, y = x.to(device), y.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                _, loss = model(x, y)
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            scaler.step(optimizer)
+            scaler.update()
+            scheduler.step()
+            pbar.set_postfix(loss=f"{loss.item():.4f}", lr=f"{scheduler.get_last_lr()[0]:.2e}")
+
+        val_loss = evaluate(model, val_loader, device)
+        print(f"Epoch {epoch} validation loss: {val_loss:.4f}")
+        preview_generations(model, tokenizer, device)
+
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
+            ckpt_path = args.out_dir / f"tinyllama_{args.preset}_best.pt"
+            torch.save(
+                {
+                    "config": cfg.__dict__,
+                    "model_state_dict": model.state_dict(),
+                    "val_loss": val_loss,
+                },
+                ckpt_path,
+            )
+            print(f"Saved best checkpoint -> {ckpt_path}")
+
+
+if __name__ == "__main__":
+    main()

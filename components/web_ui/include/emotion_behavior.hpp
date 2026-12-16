@@ -1,0 +1,457 @@
+#pragma once
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace webui {
+
+enum class BehaviorTone {
+    Calm = 0,       ///< Clear, patient study guide (default)
+    Empathetic,     ///< Supportive, calm exam-stress / confusion mentor
+    Warm,           ///< Encouraging, proud study buddy
+    Focused         ///< Crisp, exam-ready quick revision (units, formulas, laws)
+};
+
+struct ToneProfile {
+    BehaviorTone tone      = BehaviorTone::Calm;
+    const char*  name      = "Topic Mentor";
+    float        tts_pitch = 220.0f;  ///< Unified 20-year-old female voice (214..228 Hz)
+    float        tts_speed = 1.03f;
+};
+
+inline std::string to_lower_copy(const std::string& s) {
+    std::string out = s;
+    for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return out;
+}
+
+inline bool contains_any(const std::string& haystack, const char* const* words, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        if (haystack.find(words[i]) != std::string::npos) return true;
+    }
+    return false;
+}
+
+inline ToneProfile profile_for_tone(BehaviorTone t) {
+    // All specialist mentor agents share ONE unified 20-year-old female voice (214..228 Hz)
+    switch (t) {
+        case BehaviorTone::Empathetic:
+            return {BehaviorTone::Empathetic, "Daily Friend (Support)", 214.0f, 0.96f};
+        case BehaviorTone::Warm:
+            return {BehaviorTone::Warm, "Daily Friend", 226.0f, 1.05f};
+        case BehaviorTone::Focused:
+            return {BehaviorTone::Focused, "Quick Revision", 218.0f, 1.10f};
+        case BehaviorTone::Calm:
+        default:
+            return {BehaviorTone::Calm, "Topic Mentor", 220.0f, 1.02f};
+    }
+}
+
+/// Detect student's emotional state & study intent (ZERO emojis; pure behavioral cues).
+inline ToneProfile detect_behavior_tone(const std::string& question,
+                                        const std::string& requested = "auto") {
+    const std::string req = to_lower_copy(requested);
+    if (req == "empathetic") return profile_for_tone(BehaviorTone::Empathetic);
+    if (req == "warm")       return profile_for_tone(BehaviorTone::Warm);
+    if (req == "focused")    return profile_for_tone(BehaviorTone::Focused);
+    if (req == "calm")       return profile_for_tone(BehaviorTone::Calm);
+
+    const std::string q = to_lower_copy(question);
+
+    static constexpr const char* kEmpatheticCues[] = {
+        "stressed", "worried", "anxious", "confused", "hard", "difficult", "stuck",
+        "dont understand", "don't understand", "forgot", "lost", "tired", "panic",
+        "scared", "nervous", "failing", "failed", "overwhelmed", "help me", "exam tomorrow"
+    };
+    static constexpr const char* kWarmCues[] = {
+        "thank", "thanks", "got it", "makes sense", "awesome", "great", "amazing",
+        "understood", "solved", "worked", "nice", "good job", "ready", "love this", "happy"
+    };
+    static constexpr const char* kFocusedCues[] = {
+        "unit", "formula", "equation", "si unit", "pin", "code", "password",
+        "quick", "short", "brief", "define", "law"
+    };
+
+    if (contains_any(q, kEmpatheticCues, sizeof(kEmpatheticCues) / sizeof(kEmpatheticCues[0]))) {
+        return profile_for_tone(BehaviorTone::Empathetic);
+    }
+    if (contains_any(q, kWarmCues, sizeof(kWarmCues) / sizeof(kWarmCues[0]))) {
+        return profile_for_tone(BehaviorTone::Warm);
+    }
+    if (q.size() <= 38 &&
+        contains_any(q, kFocusedCues, sizeof(kFocusedCues) / sizeof(kFocusedCues[0]))) {
+        return profile_for_tone(BehaviorTone::Focused);
+    }
+    return profile_for_tone(BehaviorTone::Calm);
+}
+
+/// Zero-RAM Multi-Agent Specialist Router: selects the right Mentor Agent for each query
+/// while keeping the exact same unified 20-year-old female voice across every agent!
+inline ToneProfile route_specialist_agent(const std::string& question,
+                                          const std::string& requested = "auto",
+                                          bool has_image = false) {
+    const std::string req = to_lower_copy(requested);
+    if (req == "daily")    return {BehaviorTone::Warm,       "Daily Friend Agent",        226.0f, 1.04f};
+    if (req == "syllabus") return {BehaviorTone::Calm,       "Syllabus Strategist Agent", 218.0f, 1.03f};
+    if (req == "topic")    return {BehaviorTone::Calm,       "Topic Mentor Agent",        220.0f, 1.02f};
+    if (req == "problem")  return {BehaviorTone::Focused,    "Problem & What-If Agent",   216.0f, 1.06f};
+    if (req == "vision")   return {BehaviorTone::Calm,       "Visual & Diagram Agent",    222.0f, 1.01f};
+    if (req != "auto")     return detect_behavior_tone(question, requested);
+
+    const std::string q = to_lower_copy(question);
+    if (has_image ||
+        q.find("picture") != std::string::npos || q.find("figure") != std::string::npos ||
+        q.find("fig ") != std::string::npos || q.find("fig.") != std::string::npos ||
+        q.find("diagram") != std::string::npos || q.find("image") != std::string::npos) {
+        return {BehaviorTone::Calm, "Visual & Diagram Agent", 222.0f, 1.01f};
+    }
+    if (q.find("syllabus") != std::string::npos || q.find("chapter") != std::string::npos ||
+        q.find("important") != std::string::npos || q.find("plan") != std::string::npos ||
+        q.find("schedule") != std::string::npos || q.find("prepare") != std::string::npos ||
+        q.find("weak topic") != std::string::npos || q.find("how did") != std::string::npos ||
+        q.find("textbook") != std::string::npos || q.find("which class") != std::string::npos) {
+        return {BehaviorTone::Calm, "Syllabus Strategist Agent", 218.0f, 1.03f};
+    }
+    if (q.find("what if") != std::string::npos || q.find("what happens if") != std::string::npos ||
+        q.find("calculate") != std::string::npos || q.find("solve") != std::string::npos) {
+        return {BehaviorTone::Focused, "Problem & What-If Agent", 216.0f, 1.06f};
+    }
+    return detect_behavior_tone(question, "auto");
+}
+
+/// Multi-turn conversation memory (< 2 KB RAM, max 6 turns) for ESP32-S3.
+/// Remembers previous questions, answers, and study topics so the assistant responds
+/// naturally like a human friend across follow-ups ("what did I ask?", "explain simpler",
+/// "short version", "what is its unit?").
+struct ChatTurn {
+    std::string question;
+    std::string answer;
+    std::string topic;
+};
+
+class FollowUpMemory {
+public:
+    static constexpr size_t kMaxTurns = 6;
+
+    std::string resolve_and_update(const std::string& raw_question) {
+        const std::string q_low = to_lower_copy(raw_question);
+
+        // Check if question references previous topic via pronoun or continuation cue
+        bool uses_pronoun = false;
+        static constexpr const char* kPronouns[] = {
+            " it ", " its ", " that ", " this ", " they ", " them ", " their "
+        };
+        const std::string padded = " " + q_low + " ";
+        for (const char* p : kPronouns) {
+            if (padded.find(p) != std::string::npos) {
+                uses_pronoun = true;
+                break;
+            }
+        }
+        if (!uses_pronoun &&
+            (q_low.rfind("tell me more", 0) == 0 || q_low.rfind("explain more", 0) == 0 ||
+             q_low.rfind("give an example", 0) == 0 || q_low.rfind("why", 0) == 0 ||
+             q_low.rfind("go deeper", 0) == 0)) {
+            uses_pronoun = true;
+        }
+
+        const bool is_book_meta = (q_low.find("book") != std::string::npos ||
+                                   q_low.find("textbook") != std::string::npos ||
+                                   q_low.find("syllabus") != std::string::npos);
+
+        std::string resolved = raw_question;
+        if (uses_pronoun && !is_book_meta && !last_topic_.empty()) {
+            resolved = raw_question + " (" + last_topic_ + ")";
+        }
+
+        // Extract new main study topic words (ignore filler & generic meta words like "class"/"book")
+        std::string extracted = extract_topic(q_low);
+        if (!extracted.empty() && !uses_pronoun && !is_book_meta) {
+            last_topic_ = extracted;
+        } else if (last_topic_.empty() && !extracted.empty() && !is_book_meta) {
+            last_topic_ = extracted;
+        }
+        return resolved;
+    }
+
+    void record_turn(const std::string& question, const std::string& answer) {
+        ChatTurn t;
+        t.question = question.size() > 140 ? question.substr(0, 140) : question;
+        t.answer   = answer.size()   > 220 ? answer.substr(0, 220)   : answer;
+        t.topic    = last_topic_;
+        if (turns_.size() >= kMaxTurns) {
+            turns_.erase(turns_.begin());
+        }
+        turns_.push_back(std::move(t));
+    }
+
+    /// Answer direct conversational memory follow-ups ("what did I ask before?",
+    /// "explain simpler", "short version") in a warm, natural friend-like voice.
+    std::string try_memory_followup(const std::string& raw_question) const {
+        const std::string q = to_lower_copy(raw_question);
+
+        if (q.find("what did i ask") != std::string::npos ||
+            q.find("what were we talking about") != std::string::npos ||
+            q.find("summarize our chat") != std::string::npos ||
+            q.find("remember what i asked") != std::string::npos) {
+            if (turns_.empty()) {
+                return "We just got started—you have not asked a study question yet. Ask me anything from your notes and I will keep track as we go.";
+            }
+            std::string out = "Sure, I remember what we have been talking about:\n";
+            for (size_t i = 0; i < turns_.size(); ++i) {
+                out += std::to_string(i + 1) + ". You asked: \"" + turns_[i].question + "\"";
+                if (!turns_[i].topic.empty()) out += " (Topic: " + turns_[i].topic + ")";
+                out += "\n";
+            }
+            if (!last_topic_.empty()) {
+                out += "Want to keep going on " + last_topic_ + " or switch to another topic?";
+            }
+            return out;
+        }
+
+        if (turns_.empty()) return "";
+        const ChatTurn& prev = turns_.back();
+
+        if ((q.find("simpler") != std::string::npos || q.find("easy words") != std::string::npos ||
+             q.find("didn't get") != std::string::npos || q.find("didnt get") != std::string::npos ||
+             q.find("still confused") != std::string::npos) && q.size() <= 48) {
+            const std::string topic = last_topic_.empty() ? "that" : last_topic_;
+            return "No worries at all—let me put " + topic + " in plain everyday words. " +
+                   prev.answer + " Take a second with that and tell me which part still feels fuzzy.";
+        }
+
+        if ((q.find("short version") != std::string::npos || q.find("in one line") != std::string::npos ||
+             q.find("shorter") != std::string::npos || q.find("in short") != std::string::npos) && q.size() <= 36) {
+            size_t dot = prev.answer.find('.');
+            std::string one = (dot != std::string::npos && dot > 12) ? prev.answer.substr(0, dot + 1) : prev.answer;
+            return "Here is the quick one-line version: " + one;
+        }
+
+        return "";
+    }
+
+    const std::string& last_topic() const noexcept { return last_topic_; }
+    size_t turn_count() const noexcept { return turns_.size(); }
+    void reset() { last_topic_.clear(); turns_.clear(); }
+
+private:
+    static std::string extract_topic(const std::string& q_low) {
+        static constexpr const char* kSkip[] = {
+            "what","is","are","was","were","the","a","an","of","in","on","to","for","which",
+            "define","explain","describe","tell","me","about","how","why","when","where",
+            "who","can","you","please","give","example","examples","unit","units","formula",
+            "its","it","this","that","they","them","their","more","im","i","am","stressed",
+            "confused","help","thanks","thank","got","do","does","did","mean","means","meaning",
+            "class","book","books","textbook","chapter","note","notes","simpler","shorter"
+        };
+        std::string clean;
+        for (char c : q_low) {
+            clean.push_back(std::isalnum(static_cast<unsigned char>(c)) ? c : ' ');
+        }
+        std::istringstream iss(clean);
+        std::string w;
+        std::string topic;
+        int count = 0;
+        while (iss >> w && count < 3) {
+            if (w.size() < 3) continue;
+            bool skip = false;
+            for (const char* s : kSkip) {
+                if (w == s) { skip = true; break; }
+            }
+            if (!skip) {
+                if (!topic.empty()) topic += " ";
+                topic += w;
+                ++count;
+            }
+        }
+        return topic;
+    }
+
+    std::string last_topic_;
+    std::vector<ChatTurn> turns_;
+};
+
+/// Handle everyday student conversation (greetings, check-ins, feelings, thanks, goodbyes)
+/// cleanly without falsely searching textbook facts. Returns empty string if the message
+/// contains a real study/factual question so it continues to HDC + TinyLLM.
+inline std::string try_conversational_reply(const std::string& raw_input, ToneProfile& out_tone) {
+    std::string q = to_lower_copy(raw_input);
+    // Strip leading/trailing whitespace & punctuation
+    std::string clean;
+    for (char c : q) {
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == ' ' || c == '\'') {
+            clean.push_back(c);
+        } else {
+            clean.push_back(' ');
+        }
+    }
+    // Collapse spaces
+    std::string norm;
+    bool prev_sp = true;
+    for (char c : clean) {
+        if (c == ' ') {
+            if (!prev_sp) { norm.push_back(' '); prev_sp = true; }
+        } else {
+            norm.push_back(c);
+            prev_sp = false;
+        }
+    }
+    if (!norm.empty() && norm.back() == ' ') norm.pop_back();
+    if (norm.empty()) return "";
+
+    // If message asks a factual/study/memory question (e.g. "hi what is oscillation"), do NOT hijack it!
+    static constexpr const char* kStudyTriggers[] = {
+        "what is ", "what are ", "which ", "define ", "explain ", "describe ", "formula",
+        "si unit", "calculate", "why does ", "how does ", "when is ", "where is ",
+        "password", "pin ", "code ", "syllabus", "chapter", "textbook", "book",
+        "what did i ask", "simpler", "shorter", "what if", "weak", "revise", "mastered",
+        "important", "picture", "figure", "diagram", "your notes", "how did", "agent", "agents", "learn:", "remember:"
+    };
+    if (contains_any(norm, kStudyTriggers, sizeof(kStudyTriggers) / sizeof(kStudyTriggers[0]))) {
+        return "";
+    }
+
+    static uint32_t s_turn = 0;
+    const uint32_t pick = (s_turn++) % 3U;
+
+    // 1. Pure greetings
+    if (norm == "hi" || norm == "hii" || norm == "hiii" || norm == "hello" || norm == "hey" ||
+        norm == "yo" || norm == "hiya" || norm == "good morning" || norm == "good afternoon" ||
+        norm == "good evening" || norm == "hi there" || norm == "hello there" || norm == "hey there") {
+        out_tone = profile_for_tone(BehaviorTone::Warm);
+        if (norm == "good morning") {
+            return "Good morning. I hope your day is off to a steady start. What subject would you like to look at first?";
+        }
+        if (norm == "good evening") {
+            return "Good evening. Ready for a calm study session or a quick review before you wrap up for the day?";
+        }
+        if (pick == 0) return "Hello. Good to see you here. What are we studying today, or would you just like to talk for a minute?";
+        if (pick == 1) return "Hey there. I am right here and ready whenever you are. What topic is on your mind today?";
+        return "Hi. Glad you stopped by. Tell me what you are working on and we can go through it together.";
+    }
+
+    // 2. How are you / check-ins
+    if (norm.find("how are you") != std::string::npos || norm == "whats up" ||
+        norm == "what's up" || norm == "sup" || norm.find("how is it going") != std::string::npos ||
+        norm.find("how are u") != std::string::npos) {
+        out_tone = profile_for_tone(BehaviorTone::Warm);
+        if (pick == 0) return "I am doing great and fully ready to help. How are you feeling about your studies today?";
+        return "Doing well over here, running quietly on your device. How is your day going so far?";
+    }
+
+    // 3. Identity / capabilities
+    if (norm.find("who are you") != std::string::npos || norm.find("what are you") != std::string::npos ||
+        norm.find("your name") != std::string::npos || norm.find("what can you do") != std::string::npos) {
+        out_tone = profile_for_tone(BehaviorTone::Calm);
+        return "I am your local offline study companion running right on your ESP32-S3. "
+               "You can upload textbook PDFs or notes, ask me study questions, do quick revision, "
+               "or just talk whenever you need a steady study partner.";
+    }
+
+    // 4. Student feelings (tired, stressed, bored, happy — without a specific topic query)
+    if (norm.find("tired") != std::string::npos || norm.find("sleepy") != std::string::npos ||
+        norm.find("exhausted") != std::string::npos) {
+        out_tone = profile_for_tone(BehaviorTone::Empathetic);
+        return "Studying when you are tired is really tough. Take a five-minute breather, grab some water, "
+               "and when you are ready we can review just one small concept without rushing.";
+    }
+    if (norm.find("stressed") != std::string::npos || norm.find("nervous") != std::string::npos ||
+        norm.find("worried") != std::string::npos || norm.find("overwhelmed") != std::string::npos ||
+        norm.find("scared") != std::string::npos) {
+        out_tone = profile_for_tone(BehaviorTone::Empathetic);
+        return "Take a slow breath. Exam pressure makes everything feel heavier than it really is. "
+               "You do not have to master the whole syllabus at once—pick just one topic right now and we will clear it up calmly.";
+    }
+    if (norm.find("bored") != std::string::npos || norm.find("dont feel like") != std::string::npos ||
+        norm.find("don't feel like") != std::string::npos) {
+        out_tone = profile_for_tone(BehaviorTone::Calm);
+        return "Every student hits that wall sometimes. The easiest way past it is a two-minute check on "
+               "just one short concept—ask me anything from your notes and we will keep it light.";
+    }
+    if (norm.find("i am fine") != std::string::npos || norm.find("im fine") != std::string::npos ||
+        norm.find("i am good") != std::string::npos || norm.find("im good") != std::string::npos ||
+        norm.find("doing good") != std::string::npos || norm.find("feeling good") != std::string::npos) {
+        out_tone = profile_for_tone(BehaviorTone::Warm);
+        return "Glad to hear that. Whenever you want to revise a chapter or test yourself on a topic, just ask.";
+    }
+
+    // 5. Thanks / praise
+    if (norm == "thanks" || norm == "thank you" || norm == "thx" || norm == "thank u" ||
+        norm == "good job" || norm == "nice" || norm == "awesome" || norm == "great" ||
+        norm == "you are helpful" || norm == "helpful") {
+        out_tone = profile_for_tone(BehaviorTone::Warm);
+        if (pick == 0) return "You are very welcome. Keep going—you are making solid progress.";
+        return "Anytime. I am always here whenever the next question comes up.";
+    }
+
+    // 6. Goodbyes
+    if (norm == "bye" || norm == "goodbye" || norm == "see you" || norm == "see ya" ||
+        norm == "good night" || norm == "gn" || norm == "talk later" || norm == "cya") {
+        out_tone = profile_for_tone(BehaviorTone::Calm);
+        if (norm == "good night" || norm == "gn") {
+            return "Good night. Rest well—your brain locks in what you studied while you sleep. Your notes will be right here tomorrow.";
+        }
+        return "Take care. All of your study notes stay saved here offline whenever you want to pick back up.";
+    }
+
+    // 7. Short acknowledgments
+    if (norm == "ok" || norm == "okay" || norm == "got it" || norm == "understood" ||
+        norm == "cool" || norm == "yes" || norm == "yeah" || norm == "sure" || norm == "alright") {
+        out_tone = profile_for_tone(BehaviorTone::Calm);
+        return "Sounds good. Tell me what you want to explore or revise next whenever you are ready.";
+    }
+
+    return "";
+}
+
+/// Shape an emoji-free, student-friendly behavioral reply when answering directly or abstaining.
+inline std::string apply_behavioral_phrasing(const std::string& core_fact,
+                                             bool found_relevant,
+                                             const ToneProfile& prof) {
+    if (!found_relevant || core_fact.empty()) {
+        switch (prof.tone) {
+            case BehaviorTone::Empathetic:
+                return "Take a slow breath—it is completely okay not to have everything at once. "
+                       "I checked all of your uploaded notes carefully, and that topic is not in "
+                       "my memory yet. Upload that chapter or add a quick note, and we will go "
+                       "through it step by step.";
+            case BehaviorTone::Warm:
+                return "I appreciate your curiosity, though I do not see that topic in your "
+                       "study notes yet. Add a note or upload the chapter PDF anytime and we can "
+                       "revise it together.";
+            case BehaviorTone::Focused:
+                return "That topic is not in your stored study notes yet. Upload the chapter or "
+                       "add a note and ask again.";
+            case BehaviorTone::Calm:
+            default:
+                return "I checked through all of your stored notes and do not have that topic "
+                       "saved yet. Upload the chapter PDF or add a note on the right, and I will "
+                       "help you study it.";
+        }
+    }
+
+    static uint32_t s_friend_turn = 0;
+    const uint32_t v = (s_friend_turn++) % 3U;
+    switch (prof.tone) {
+        case BehaviorTone::Empathetic:
+            if (v == 0) return "Hey, take a breath—you have got this, and we can take it one step at a time. " + core_fact;
+            if (v == 1) return "No stress at all—here is the clear idea: " + core_fact;
+            return "Totally normal to feel stuck on this one. " + core_fact;
+        case BehaviorTone::Warm:
+            if (v == 0) return "Nice question—you are really connecting the dots here. " + core_fact;
+            return "Glad you asked that. " + core_fact;
+        case BehaviorTone::Focused:
+            return core_fact;
+        case BehaviorTone::Calm:
+        default:
+            if (v == 0) return "Sure, here is the simple idea: " + core_fact;
+            if (v == 1) return "Think of it this way: " + core_fact;
+            return "Here is how it works in plain words: " + core_fact;
+    }
+}
+
+}  // namespace webui

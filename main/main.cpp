@@ -1,0 +1,689 @@
+#include "emotion_behavior.hpp"
+#include "hdc_memory_store.hpp"
+#include "student_analyzer.hpp"
+#include "tiny_llm.h"
+#include "voice_asr.h"
+#include "voice_frontend.h"
+#include "voice_i2s.h"
+#include "voice_tts.h"
+#include "voice_wakeword.h"
+#include "weak_topic_tracker.hpp"
+#include "web_ui.hpp"
+
+#include "esp_heap_caps.h"
+#include "esp_littlefs.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <sstream>
+#include <string>
+#include <vector>
+
+static const char* TAG = "ESP32S3_AI";
+
+/* ============================================================================
+ * Dual-Core Architecture:
+ *   Core 0: I2S Mic RX -> Mel/VAD -> Streaming INT8 CTC ASR -> HDC Query ->
+ *           Streaming Formant TTS -> I2S Speaker TX (+ UART CLI)
+ *   Core 1: Dedicated TinyLLM Inference Engine (Batched Prefill + PIE SIMD)
+ * ============================================================================ */
+
+struct TokenMsg {
+    char piece[32];
+    bool is_end;
+};
+
+struct LlmJob {
+    char prompt[1024];
+    TinyLlmGenParams params;
+    char answer[512];
+    TinyLlmStats stats;
+    bool ok;
+    bool stream_to_tts;
+    QueueHandle_t token_queue;   /* Optional live token queue to Core 0 TTS */
+    SemaphoreHandle_t done_sem;
+};
+
+static hdc::HdcMemoryStore* g_store       = nullptr;
+static TinyLlmHandle*       g_llm         = nullptr;
+static VoiceFrontend*       g_frontend    = nullptr;
+static VoiceAsr*            g_asr         = nullptr;
+static VoiceTts*            g_tts         = nullptr;
+static VoiceWakeWord*       g_wake        = nullptr;
+static QueueHandle_t        g_llm_queue   = nullptr;
+static SemaphoreHandle_t    g_rag_mutex   = nullptr;
+static webui::FollowUpMemory   g_followup;
+static webui::WeakTopicTracker g_weak_tracker;
+static volatile bool        g_voice_en    = false;
+static bool                 g_i2s_ready   = false;
+
+static void tts_pcm_to_i2s(const int16_t* samples, size_t n_samples, void* user_ctx) {
+    int64_t* first_audio_us = static_cast<int64_t*>(user_ctx);
+    if (first_audio_us && *first_audio_us == 0) {
+        *first_audio_us = esp_timer_get_time();
+    }
+    if (g_i2s_ready) {
+        voice_i2s_write_spk(samples, n_samples, 200);
+    }
+}
+
+/* ---------- Core 1: Dedicated TinyLLM Worker ---------- */
+
+static bool llm_token_callback(const char* piece, int32_t /*token_id*/, void* user_ctx) {
+    auto* job = static_cast<LlmJob*>(user_ctx);
+    if (piece && piece[0] != '\0') {
+        std::fputs(piece, stdout);
+        std::fflush(stdout);
+        if (job->stream_to_tts && job->token_queue) {
+            TokenMsg msg{};
+            std::strncpy(msg.piece, piece, sizeof(msg.piece) - 1);
+            msg.is_end = false;
+            xQueueSend(job->token_queue, &msg, pdMS_TO_TICKS(500));
+        }
+    }
+    return true;
+}
+
+static void llm_worker_task_core1(void* /*arg*/) {
+    ESP_LOGI(TAG, "TinyLLM worker pinned on Core %d", xPortGetCoreID());
+    LlmJob* job = nullptr;
+    while (true) {
+        if (xQueueReceive(g_llm_queue, &job, portMAX_DELAY) == pdTRUE && job != nullptr) {
+            job->ok = tiny_llm_generate(
+                g_llm,
+                job->prompt,
+                &job->params,
+                llm_token_callback,
+                job,
+                job->answer,
+                sizeof(job->answer),
+                &job->stats);
+
+            if (job->stream_to_tts && job->token_queue) {
+                TokenMsg end_msg{};
+                end_msg.is_end = true;
+                xQueueSend(job->token_queue, &end_msg, portMAX_DELAY);
+            }
+            xSemaphoreGive(job->done_sem);
+        }
+    }
+}
+
+/* Dispatch a question through HDC Memory -> Core 1 LLM -> optional Core 0 streaming TTS */
+static webui::WebAskResponse run_rag_pipeline(const std::string& question,
+                                              bool speak_reply,
+                                              int64_t eos_timestamp_us,
+                                              const std::string& requested_tone = "auto") {
+    webui::WebAskResponse resp{};
+    if (!g_store) return resp;
+    if (g_rag_mutex) xSemaphoreTake(g_rag_mutex, portMAX_DELAY);
+
+    webui::ToneProfile tone = webui::route_specialist_agent(question, requested_tone, false);
+
+    /* Fast conversational chat path (< 1 ms): handles "hi", "how are you", "I'm tired", "thanks", "bye"
+     * naturally like a student mentor without falsely querying textbook facts! */
+    const std::string chat_reply = webui::try_conversational_reply(question, tone);
+    resp.tone = tone.name;
+    if (g_tts) {
+        voice_tts_set_prosody(g_tts, tone.tts_pitch, tone.tts_speed);
+    }
+    if (!chat_reply.empty()) {
+        resp.answer = chat_reply;
+        resp.ok     = true;
+        std::printf("\nAssistant (%s): %s\n", tone.name, resp.answer.c_str());
+        if (speak_reply && g_tts) {
+            voice_i2s_set_mic_muted(true);
+            voice_tts_synthesize(g_tts, resp.answer.c_str(), tts_pcm_to_i2s, nullptr);
+            voice_i2s_set_mic_muted(false);
+        }
+        if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+        return resp;
+    }
+
+    /* Instant Chat Learning on ESP32-S3: "Learn: <fact>" or "Remember: <fact>" persists straight to LittleFS! */
+    const std::string q_low_chk = webui::to_lower_copy(question);
+    size_t learn_offset = 0;
+    if (q_low_chk.rfind("learn:", 0) == 0) learn_offset = 6;
+    else if (q_low_chk.rfind("remember:", 0) == 0) learn_offset = 9;
+    if (learn_offset > 0 && question.size() > learn_offset + 5) {
+        std::string body = question.substr(learn_offset);
+        while (!body.empty() && body.front() == ' ') body.erase(0, 1);
+        char fid[32];
+        std::snprintf(fid, sizeof(fid), "note_%u", static_cast<unsigned>(esp_timer_get_time() & 0xFFFFU));
+        g_store->add_fact(fid, body);
+        resp.answer = "Got it—I learned and stored that in 2048-bit HDC memory as [" + std::string(fid) + "]: " + body;
+        resp.ok     = true;
+        std::printf("\nAssistant (%s): %s\n", tone.name, resp.answer.c_str());
+        if (speak_reply && g_tts) {
+            voice_i2s_set_mic_muted(true);
+            voice_tts_synthesize(g_tts, resp.answer.c_str(), tts_pcm_to_i2s, nullptr);
+            voice_i2s_set_mic_muted(false);
+        }
+        if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+        return resp;
+    }
+
+    /* Observe struggle/mastery cues & handle Weak-Topic Spaced-Repetition queries */
+    g_weak_tracker.observe_interaction(question, g_followup.last_topic());
+    const std::string weak_reply = g_weak_tracker.try_weak_topic_reply(question, g_followup.last_topic());
+    if (!weak_reply.empty()) {
+        resp.answer = weak_reply;
+        resp.ok     = true;
+        std::printf("\nAssistant (%s):\n%s\n", tone.name, resp.answer.c_str());
+        if (speak_reply && g_tts) {
+            voice_i2s_set_mic_muted(true);
+            voice_tts_synthesize(g_tts, resp.answer.c_str(), tts_pcm_to_i2s, nullptr);
+            voice_i2s_set_mic_muted(false);
+        }
+        if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+        return resp;
+    }
+
+    /* Check direct conversation-memory follow-ups first ("what did I ask?", "explain simpler", "short version") */
+    const std::string mem_followup = g_followup.try_memory_followup(question);
+    if (!mem_followup.empty()) {
+        resp.answer = mem_followup;
+        resp.ok     = true;
+        std::printf("\nAssistant (%s):\n%s\n", tone.name, resp.answer.c_str());
+        if (speak_reply && g_tts) {
+            voice_i2s_set_mic_muted(true);
+            voice_tts_synthesize(g_tts, resp.answer.c_str(), tts_pcm_to_i2s, nullptr);
+            voice_i2s_set_mic_muted(false);
+        }
+        if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+        return resp;
+    }
+
+    /* Resolve follow-up pronouns ("What is its unit?") using recent study topic */
+    const std::string resolved_q = g_followup.resolve_and_update(question);
+
+    /* Fast on-device 2-Pass Direct Lookup (Page Number, Agent Mesh, AI PDF Notes, Book Meta, Syllabus) */
+    const auto all_facts_snap = g_store->list_facts();
+    std::string direct_study_reply = webui::try_page_location_answer(resolved_q, all_facts_snap);
+    if (direct_study_reply.empty()) {
+        direct_study_reply = webui::try_agent_mesh_answer(resolved_q, all_facts_snap);
+    }
+    if (direct_study_reply.empty()) {
+        direct_study_reply = webui::try_ai_notes_answer(resolved_q, all_facts_snap);
+    }
+    if (direct_study_reply.empty()) {
+        direct_study_reply = webui::try_book_meta_answer(resolved_q, all_facts_snap, tone);
+    }
+    if (direct_study_reply.empty()) {
+        direct_study_reply = webui::try_syllabus_answer(resolved_q, all_facts_snap, tone);
+    }
+    if (!direct_study_reply.empty()) {
+        resp.answer = direct_study_reply;
+        resp.ok     = true;
+        g_followup.record_turn(question, resp.answer);
+        std::printf("\nAssistant (%s):\n%s\n", tone.name, resp.answer.c_str());
+        if (speak_reply && g_tts) {
+            voice_i2s_set_mic_muted(true);
+            voice_tts_synthesize(g_tts, resp.answer.c_str(), tts_pcm_to_i2s, nullptr);
+            voice_i2s_set_mic_muted(false);
+        }
+        if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+        return resp;
+    }
+
+    const int64_t r0 = esp_timer_get_time();
+    const auto hits = g_store->query_smart(resolved_q, 3);
+    const int64_t r1 = esp_timer_get_time();
+
+    resp.retrieved_facts = hits;
+    resp.retrieval_us    = (r1 - r0);
+
+    /* Check structured "What if..." causal science reasoning or step-by-step numerical micro-solver */
+    std::string analytic_reply = webui::try_what_if_answer(resolved_q, hits, tone);
+    if (analytic_reply.empty()) {
+        analytic_reply = webui::try_solve_numerical_problem(resolved_q, tone);
+    }
+    if (!analytic_reply.empty()) {
+        resp.answer = analytic_reply;
+        resp.ok     = true;
+        g_followup.record_turn(question, resp.answer);
+        std::printf("\nAssistant (%s):\n%s\n", tone.name, resp.answer.c_str());
+        if (speak_reply && g_tts) {
+            voice_i2s_set_mic_muted(true);
+            voice_tts_synthesize(g_tts, resp.answer.c_str(), tts_pcm_to_i2s, nullptr);
+            voice_i2s_set_mic_muted(false);
+        }
+        if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+        return resp;
+    }
+    std::printf("\n[HDC retrieved %u facts in %lld us | Behavior: %s]\n",
+                static_cast<unsigned>(hits.size()),
+                static_cast<long long>(resp.retrieval_us),
+                tone.name);
+
+    const char* fact_ptrs[3] = {nullptr, nullptr, nullptr};
+    size_t n_facts = 0;
+    for (const auto& h : hits) {
+        if (n_facts < 3) {
+            std::printf("  * [%s] (sim=%.2f) %s\n", h.id.c_str(), h.similarity, h.text.c_str());
+            fact_ptrs[n_facts++] = h.text.c_str();
+        }
+    }
+
+    if (!g_llm || !g_llm_queue) {
+        std::printf("[LLM not loaded] Running 4-perspective deliberative grounded reasoning.\n");
+        resp.answer = webui::synthesize_multi_perspective(resolved_q, hits, tone);
+        resp.ok = true;
+        g_followup.record_turn(question, resp.answer);
+        std::printf("Assistant (%s): %s\n", tone.name, resp.answer.c_str());
+        if (speak_reply && g_tts) {
+            voice_i2s_set_mic_muted(true);
+            voice_tts_synthesize(g_tts, resp.answer.c_str(), tts_pcm_to_i2s, nullptr);
+            voice_i2s_set_mic_muted(false);
+        }
+        if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+        return resp;
+    }
+
+    static LlmJob job;
+    tiny_llm_build_rag_prompt(fact_ptrs, n_facts, resolved_q.c_str(), job.prompt, sizeof(job.prompt));
+    job.params        = tiny_llm_default_gen_params();
+    job.stream_to_tts = speak_reply && (g_tts != nullptr);
+    job.done_sem      = xSemaphoreCreateBinary();
+    job.token_queue   = job.stream_to_tts ? xQueueCreate(16, sizeof(TokenMsg)) : nullptr;
+
+    std::printf("Assistant: ");
+    std::fflush(stdout);
+
+    LlmJob* ptr = &job;
+    xQueueSend(g_llm_queue, &ptr, portMAX_DELAY);
+
+    int64_t first_audio_us = 0;
+    if (job.stream_to_tts && job.token_queue) {
+        voice_i2s_set_mic_muted(true);
+        voice_tts_stream_reset(g_tts);
+        TokenMsg msg{};
+        while (xQueueReceive(job.token_queue, &msg, portMAX_DELAY) == pdTRUE) {
+            if (msg.is_end) break;
+            voice_tts_stream_push(g_tts, msg.piece, tts_pcm_to_i2s, &first_audio_us);
+        }
+        voice_tts_stream_flush(g_tts, tts_pcm_to_i2s, &first_audio_us);
+        voice_i2s_set_mic_muted(false);
+    }
+
+    xSemaphoreTake(job.done_sem, portMAX_DELAY);
+    vSemaphoreDelete(job.done_sem);
+    if (job.token_queue) vQueueDelete(job.token_queue);
+
+    resp.ok           = job.ok;
+    resp.answer       = job.answer;
+    resp.ttft_ms      = job.stats.ttft_ms;
+    resp.decode_tok_s = job.stats.decode_tok_per_sec;
+    if (resp.ok && !resp.answer.empty()) {
+        g_followup.record_turn(question, resp.answer);
+    }
+
+    std::printf("\n[TTFT: %.0f ms | Decode: %.2f tok/s | Tokens: %u",
+                job.stats.ttft_ms, job.stats.decode_tok_per_sec,
+                static_cast<unsigned>(job.stats.generated_tokens));
+    if (eos_timestamp_us > 0 && first_audio_us > eos_timestamp_us) {
+        std::printf(" | End-of-Speech->Voice: %.0f ms",
+                    static_cast<double>(first_audio_us - eos_timestamp_us) * 0.001);
+    }
+    std::printf("]\n");
+    if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+    return resp;
+}
+
+/* ---------- Core 0: Real-Time Voice Pipeline (I2S RX -> VAD -> Streaming ASR) ---------- */
+
+static void voice_pipeline_task_core0(void* /*arg*/) {
+    ESP_LOGI(TAG, "Voice audio task pinned on Core %d", xPortGetCoreID());
+    int16_t hop_pcm[VOICE_FRAME_HOP_SAMPLES];
+    float   mel40[VOICE_NUM_MEL_BINS];
+    char    transcript[256];
+
+    while (true) {
+        if (!g_voice_en || !g_i2s_ready || !g_frontend || !g_asr) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+
+        if (voice_i2s_read_mic(hop_pcm, VOICE_FRAME_HOP_SAMPLES, 100) != VOICE_FRAME_HOP_SAMPLES) {
+            continue;
+        }
+
+        const VoiceVadState vst = voice_frontend_process_hop(g_frontend, hop_pcm, mel40);
+        const bool speech_now = (vst == VAD_SPEECH_START || vst == VAD_SPEECH_ACTIVE);
+        const int64_t now_us = esp_timer_get_time();
+
+        /* Offline Wake-Word Gate (ESP-SR WakeNet9 or lightweight Mel template + 10s follow-up window) */
+        if (g_wake) {
+            const bool was_enrolling = voice_wake_is_enrolling(g_wake);
+            const bool triggered = voice_wake_feed(g_wake, hop_pcm, VOICE_FRAME_HOP_SAMPLES, mel40, speech_now);
+            if (was_enrolling && !voice_wake_is_enrolling(g_wake) && voice_wake_has_template(g_wake)) {
+                std::printf("\n[Wake Word]: Custom wake phrase enrolled and active.\n");
+            }
+            if (triggered) {
+                voice_wake_open_window(g_wake, now_us, 10LL * 1000000LL);
+                std::printf("\n[Wake Word]: Listening...\n");
+                voice_asr_reset(g_asr);
+            }
+        }
+
+        if (vst == VAD_SPEECH_START) {
+            voice_asr_reset(g_asr);
+            voice_asr_feed_frame(g_asr, mel40);
+        } else if (vst == VAD_SPEECH_ACTIVE) {
+            voice_asr_feed_frame(g_asr, mel40);
+        } else if (vst == VAD_SPEECH_END) {
+            const int64_t eos_us = esp_timer_get_time();
+            const size_t tlen = voice_asr_finalize(g_asr, transcript, sizeof(transcript));
+            if (tlen >= 3) {
+                std::string q(transcript);
+                const bool awake = !g_wake || voice_wake_is_awake(g_wake, eos_us);
+                const char* stripped = voice_wake_strip_text_trigger(transcript);
+                if (stripped) {
+                    q = stripped;
+                    if (g_wake) voice_wake_open_window(g_wake, eos_us, 10LL * 1000000LL);
+                } else if (!awake) {
+                    /* Ignore background speech when wake-word gate is active and sleeping */
+                    voice_frontend_reset_vad(g_frontend);
+                    continue;
+                }
+                if (q.size() >= 2) {
+                    std::printf("\n[Voice Heard]: \"%s\"\n", q.c_str());
+                    run_rag_pipeline(q, /*speak_reply=*/true, eos_us);
+                    /* Keep a 10-second conversational follow-up window open after replying */
+                    if (g_wake && voice_wake_is_enabled(g_wake)) {
+                        voice_wake_open_window(g_wake, esp_timer_get_time(), 10LL * 1000000LL);
+                    }
+                }
+                voice_frontend_reset_vad(g_frontend);
+            }
+        }
+    }
+}
+
+/* ---------- LittleFS & Diagnostics ---------- */
+
+static bool mount_littlefs() {
+    esp_vfs_littlefs_conf_t conf = {};
+    conf.base_path = "/littlefs";
+    conf.partition_label = "memory";
+    conf.format_if_mount_failed = true;
+    const esp_err_t ret = esp_vfs_littlefs_register(&conf);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "LittleFS mount failed: %s", esp_err_to_name(ret));
+        return false;
+    }
+    return true;
+}
+
+static void print_help() {
+    std::printf(
+        "\n=== ESP32-S3 Offline Talking AI Assistant (Stages 1 + 2 + 3) ===\n"
+        "Commands:\n"
+        "  add <id> <text>       Add or update a fact in HDC memory\n"
+        "  del <id>              Delete a fact by ID\n"
+        "  query <k> <question>  Top-k HDC Hamming retrieval only\n"
+        "  ask <question>        RAG (HDC -> Core-1 TinyLLM -> live text + TTS speech)\n"
+        "  say <text>            Speak arbitrary text via offline Formant TTS\n"
+        "  voice <on|off>        Enable/disable live I2S mic + streaming ASR\n"
+        "  wake <on|off>         Enable/disable offline wake-word gate ('Hey Buddy')\n"
+        "  wake_enroll           Record a custom 1s offline wake phrase via mic\n"
+        "  weak                  List spaced-repetition weak topics needing revision\n"
+        "  list                  List all stored facts\n"
+        "  stats                 Print PSRAM/SRAM/WAL/LLM/Voice memory stats\n"
+        "  compact               Compact LittleFS WAL file\n"
+        "  bench <n>             Benchmark HDC memory layer for <n> facts\n"
+        "  llm_bench             Benchmark Core-1 TinyLLM prefill + decode speed\n"
+        "  clear                 Erase all stored facts\n"
+        "  help                  Show this menu\n\n");
+}
+
+static void print_stats() {
+    const auto st = g_store->stats();
+    const size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    const size_t free_sram  = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    const size_t llm_psram  = g_llm ? tiny_llm_psram_bytes(g_llm) : 0;
+    const size_t asr_psram  = g_asr ? voice_asr_ram_bytes(g_asr) : 0;
+    const size_t wake_ram   = g_wake ? voice_wake_ram_bytes(g_wake) : 0;
+
+    std::printf(
+        "--- System Memory & Status ---\n"
+        "  HDC Active facts : %u / %u (PSRAM: %.2f KB, WAL: %u B)\n"
+        "  TinyLLM (Core 1) : %s (PSRAM: %.2f MB)\n"
+        "  Voice ASR (Core0): %s (PSRAM: %.1f KB | Mic: %s | Wake: %s %.1f KB)\n"
+        "  Weak Topics Track: %u topic(s) flagged for revision\n"
+        "  Offline TTS      : %s (I2S ready: %s)\n"
+        "  Free PSRAM       : %.2f MB\n"
+        "  Free Internal RAM: %.2f KB\n",
+        static_cast<unsigned>(st.active_facts), static_cast<unsigned>(st.capacity_facts),
+        static_cast<double>(st.total_ram_bytes) / 1024.0, static_cast<unsigned>(st.wal_file_bytes),
+        g_llm ? "LOADED" : "NOT FLASHED (0x4F0000)",
+        static_cast<double>(llm_psram) / (1024.0 * 1024.0),
+        g_asr ? "LOADED" : "NOT FLASHED (0x310000)",
+        static_cast<double>(asr_psram) / 1024.0,
+        g_voice_en ? "ON" : "OFF",
+        (g_wake && voice_wake_is_enabled(g_wake)) ? "ON" : "OFF",
+        static_cast<double>(wake_ram) / 1024.0,
+        static_cast<unsigned>(g_weak_tracker.weak_count()),
+        g_tts ? "READY" : "OFF", g_i2s_ready ? "YES" : "NO",
+        static_cast<double>(free_psram) / (1024.0 * 1024.0),
+        static_cast<double>(free_sram) / 1024.0);
+}
+
+static void run_hdc_benchmark(size_t n_facts) {
+    if (n_facts == 0 || n_facts > 2000) n_facts = 1000;
+    hdc::StoreConfig cfg;
+    cfg.max_facts = n_facts;
+    cfg.wal_path = "";
+    hdc::HdcMemoryStore bench_store(cfg);
+    if (!bench_store.init()) return;
+
+    const int64_t t0 = esp_timer_get_time();
+    for (size_t i = 0; i < n_facts; ++i) {
+        bench_store.add_fact("f" + std::to_string(i),
+                             "Sensor node " + std::to_string(i) + " in room " +
+                                 std::to_string(i % 25) + " reports temperature metrics.");
+    }
+    const int64_t t1 = esp_timer_get_time();
+    bench_store.add_fact("target", "The workshop wifi password is BlueTiger42.");
+
+    constexpr int kQueries = 50;
+    const int64_t q0 = esp_timer_get_time();
+    std::vector<hdc::QueryResult> last_res;
+    for (int i = 0; i < kQueries; ++i) {
+        last_res = bench_store.query("What is the workshop wifi passwrd?", 3);
+    }
+    const int64_t q1 = esp_timer_get_time();
+
+    std::printf(
+        "--- HDC Benchmark (%u facts) ---\n"
+        "  Avg encode+add : %.1f us/fact\n"
+        "  Avg query(k=3) : %.2f ms\n"
+        "  Top-1 hit      : [%s] dist=%u sim=%.3f\n",
+        static_cast<unsigned>(n_facts),
+        static_cast<double>(t1 - t0) / static_cast<double>(n_facts),
+        (static_cast<double>(q1 - q0) / static_cast<double>(kQueries)) / 1000.0,
+        last_res.empty() ? "NONE" : last_res[0].id.c_str(),
+        last_res.empty() ? 2048U : static_cast<unsigned>(last_res[0].hamming_distance),
+        last_res.empty() ? -1.0f : last_res[0].similarity);
+}
+
+extern "C" void app_main(void) {
+    ESP_LOGI(TAG, "Booting ESP32-S3 Offline Talking AI Assistant (Stages 1 + 2 + 3)");
+
+    if (!mount_littlefs()) return;
+
+    /* Stage 1: HDC Memory Store */
+    hdc::StoreConfig scfg;
+    scfg.max_facts = 2000;
+    scfg.wal_path  = "/littlefs/facts.wal";
+    static hdc::HdcMemoryStore store(scfg);
+    if (!store.init()) {
+        ESP_LOGE(TAG, "HdcMemoryStore init failed!");
+        return;
+    }
+    g_store = &store;
+    g_rag_mutex = xSemaphoreCreateMutex();
+    g_weak_tracker.init("/littlefs/weak_topics.txt");
+
+    /* Stage 2: TinyLLM on Core 1 */
+    TinyLlmConfig llm_cfg = tiny_llm_default_config();
+    if (tiny_llm_init(&g_llm, &llm_cfg)) {
+        g_llm_queue = xQueueCreate(2, sizeof(LlmJob*));
+        xTaskCreatePinnedToCore(llm_worker_task_core1, "llm_core1", 12288, nullptr, 5, nullptr, 1);
+    } else {
+        ESP_LOGW(TAG, "TinyLLM partition empty — flash model_11m_q4.tllm to 0x4F0000.");
+    }
+
+    /* Stage 3: Voice I/O on Core 0 */
+    g_frontend = voice_frontend_create();
+    g_wake     = voice_wake_create();
+    VoiceTtsConfig tcfg = voice_tts_default_config();
+    g_tts = voice_tts_create(&tcfg);
+
+    VoiceI2sPins pins = voice_i2s_default_pins();
+    g_i2s_ready = voice_i2s_init(&pins);
+
+    VoiceAsrConfig acfg{};
+    acfg.partition_label = VOICE_MODEL_PARTITION;
+    if (voice_asr_init(&g_asr, &acfg)) {
+        g_voice_en = g_i2s_ready;
+        xTaskCreatePinnedToCore(voice_pipeline_task_core0, "voice_core0", 10240, nullptr, 6, nullptr, 0);
+    } else {
+        ESP_LOGW(TAG, "ASR partition empty — flash asr_int8.vmod to 0x310000 (TTS & CLI still active).");
+    }
+
+    /* Web Chat UI (Core 0 Wi-Fi SoftAP at http://192.168.4.1 — 0 bytes PSRAM!) */
+    webui::WebUiConfig wcfg;
+    webui::WebUiHandlers whandlers;
+    whandlers.on_ask = [](const std::string& q, bool speak, const std::string& tone) {
+        return run_rag_pipeline(q, speak && g_i2s_ready, esp_timer_get_time(), tone);
+    };
+    whandlers.on_stats = []() {
+        webui::WebSystemStats s{};
+        const auto hst  = g_store ? g_store->stats() : hdc::MemoryStats{};
+        s.active_facts  = hst.active_facts;
+        s.hdc_ram_kb    = hst.total_ram_bytes / 1024U;
+        s.wal_bytes     = hst.wal_file_bytes;
+        s.free_psram_mb = static_cast<float>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)) / (1024.0f * 1024.0f);
+        s.free_sram_kb  = static_cast<float>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)) / 1024.0f;
+        s.llm_loaded    = (g_llm != nullptr);
+        s.llm_psram_mb  = g_llm ? static_cast<float>(tiny_llm_psram_bytes(g_llm)) / (1024.0f * 1024.0f) : 0.0f;
+        s.asr_loaded    = (g_asr != nullptr);
+        s.asr_ram_kb    = g_asr ? (voice_asr_ram_bytes(g_asr) / 1024U) : 0U;
+        return s;
+    };
+    webui::start(wcfg, g_store, std::move(whandlers));
+
+    print_stats();
+    print_help();
+
+    char line_buf[640];
+    while (true) {
+        std::printf("ai> ");
+        std::fflush(stdout);
+
+        if (!std::fgets(line_buf, sizeof(line_buf), stdin)) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        std::string line(line_buf);
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+        if (line.empty()) continue;
+
+        std::istringstream iss(line);
+        std::string cmd;
+        iss >> cmd;
+
+        if (cmd == "help") {
+            print_help();
+        } else if (cmd == "add") {
+            std::string id, text;
+            iss >> id;
+            std::getline(iss, text);
+            if (!text.empty() && text.front() == ' ') text.erase(0, 1);
+            if (!id.empty() && !text.empty()) {
+                std::printf("%s\n", store.add_fact(id, text) ? "OK" : "ERR");
+            }
+        } else if (cmd == "del") {
+            std::string id;
+            iss >> id;
+            std::printf("%s\n", store.delete_fact(id) ? "DELETED" : "NOT FOUND");
+        } else if (cmd == "query") {
+            size_t k = 3;
+            iss >> k;
+            std::string q;
+            std::getline(iss, q);
+            if (!q.empty() && q.front() == ' ') q.erase(0, 1);
+            const auto res = store.query(q, k);
+            for (size_t i = 0; i < res.size(); ++i) {
+                std::printf("  #%u [%s] dist=%u sim=%.3f : %s\n",
+                            static_cast<unsigned>(i + 1), res[i].id.c_str(),
+                            static_cast<unsigned>(res[i].hamming_distance),
+                            res[i].similarity, res[i].text.c_str());
+            }
+        } else if (cmd == "ask") {
+            std::string q;
+            std::getline(iss, q);
+            if (!q.empty() && q.front() == ' ') q.erase(0, 1);
+            if (!q.empty()) run_rag_pipeline(q, /*speak_reply=*/g_i2s_ready, esp_timer_get_time());
+        } else if (cmd == "say") {
+            std::string txt;
+            std::getline(iss, txt);
+            if (!txt.empty() && txt.front() == ' ') txt.erase(0, 1);
+            if (!txt.empty() && g_tts) {
+                voice_i2s_set_mic_muted(true);
+                const size_t n = voice_tts_synthesize(g_tts, txt.c_str(), tts_pcm_to_i2s, nullptr);
+                voice_i2s_set_mic_muted(false);
+                std::printf("Spoke %u samples (%.2f s)\n",
+                            static_cast<unsigned>(n), static_cast<double>(n) / VOICE_SAMPLE_RATE_HZ);
+            }
+        } else if (cmd == "voice") {
+            std::string mode;
+            iss >> mode;
+            g_voice_en = (mode == "on");
+            std::printf("Live voice listening: %s\n", g_voice_en ? "ON" : "OFF");
+        } else if (cmd == "wake") {
+            std::string mode;
+            iss >> mode;
+            if (g_wake) {
+                voice_wake_set_enabled(g_wake, mode == "on");
+                std::printf("Offline wake-word gate: %s\n", voice_wake_is_enabled(g_wake) ? "ON" : "OFF");
+            }
+        } else if (cmd == "wake_enroll") {
+            if (g_wake && g_i2s_ready) {
+                voice_wake_start_enroll(g_wake);
+                g_voice_en = true;
+                std::printf("Speak your wake phrase (e.g. 'Hey Buddy') clearly now...\n");
+            } else {
+                std::printf("I2S mic not ready for wake-word enrollment.\n");
+            }
+        } else if (cmd == "weak") {
+            std::printf("%s\n", g_weak_tracker.try_weak_topic_reply("what are my weak topics", "").c_str());
+        } else if (cmd == "list") {
+            for (const auto& f : store.list_facts()) {
+                std::printf("  [%s] %s\n", f.id.c_str(), f.text.c_str());
+            }
+        } else if (cmd == "stats") {
+            print_stats();
+        } else if (cmd == "compact") {
+            std::printf("%s\n", store.compact() ? "COMPACTED" : "ERR");
+        } else if (cmd == "bench") {
+            size_t n = 1000;
+            iss >> n;
+            run_hdc_benchmark(n);
+        } else if (cmd == "llm_bench") {
+            run_rag_pipeline("What is the workshop wifi password?", /*speak_reply=*/false, 0);
+        } else if (cmd == "clear") {
+            std::printf("%s\n", store.clear() ? "CLEARED" : "ERR");
+        } else {
+            std::printf("Unknown command '%s'. Type 'help'.\n", cmd.c_str());
+        }
+    }
+}
