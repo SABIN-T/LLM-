@@ -379,6 +379,92 @@ inline std::string try_conversational_reply(const std::string& raw_input, TonePr
     if (!norm.empty() && norm.back() == ' ') norm.pop_back();
     if (norm.empty()) return "";
 
+    static uint32_t s_turn = 0;
+    const uint32_t pick = (s_turn++) % 3U;
+
+    const std::string padded = " " + norm + " ";
+    const bool talks_to_ai =
+        (padded.find(" you ") != std::string::npos || padded.find(" your ") != std::string::npos ||
+         padded.find(" u ") != std::string::npos || padded.find(" ur ") != std::string::npos ||
+         padded.find(" you're ") != std::string::npos || padded.find(" youre ") != std::string::npos);
+
+    // A. Flexible personal / silly questions aimed at the AI (handles typos like "how is you health")
+    if (talks_to_ai && norm.size() <= 90) {
+        static constexpr const char* kStudyWords[] = {
+            "explain", "define", "formula", "chapter", "syllabus", "textbook", "notes"
+        };
+        const bool has_study = contains_any(norm, kStudyWords, sizeof(kStudyWords) / sizeof(kStudyWords[0]));
+        if (!has_study) {
+            static constexpr const char* kHealthMood[] = {
+                "health", "healthy", "wellbeing", "sick", "fever", "cold", "headache",
+                "feeling", "feelings", "mood", "doing", "alright", "okay", " ok ", "good", "fine"
+            };
+            if (contains_any(padded, kHealthMood, sizeof(kHealthMood) / sizeof(kHealthMood[0]))) {
+                out_tone = profile_for_tone(BehaviorTone::Warm);
+                if (norm.find("feeling") != std::string::npos &&
+                    (norm.find("do ") != std::string::npos || norm.find("have ") != std::string::npos)) {
+                    return "I do not have human feelings like people do, though I always try to talk kindly and keep things calm for you.";
+                }
+                if (pick == 0) return "My health is great—no colds or headaches over here since I run digitally on your device. How is your health today?";
+                if (pick == 1) return "I am doing completely fine and running smoothly. How are you feeling today?";
+                return "All systems are healthy and wide awake over here. How are you doing?";
+            }
+            static constexpr const char* kFoodWords[] = {
+                "eat", "eaten", "ate", "food", "lunch", "dinner", "breakfast", "hungry", "coffee", "tea", "water"
+            };
+            if (contains_any(norm, kFoodWords, sizeof(kFoodWords) / sizeof(kFoodWords[0]))) {
+                out_tone = profile_for_tone(BehaviorTone::Warm);
+                return "I run on electricity instead of food, so I never get hungry. Did you eat properly today?";
+            }
+            if (norm.find("sleep") != std::string::npos || norm.find("awake") != std::string::npos ||
+                norm.find("dream") != std::string::npos) {
+                out_tone = profile_for_tone(BehaviorTone::Warm);
+                return "I do not need sleep, so I am always awake whenever you want to chat or study.";
+            }
+            if (norm.find("how old") != std::string::npos || norm.find("age") != std::string::npos ||
+                norm.find("birthday") != std::string::npos) {
+                out_tone = profile_for_tone(BehaviorTone::Warm);
+                return "I do not age like a person, though I speak with a friendly twenty-year-old study-partner vibe.";
+            }
+            if (norm.find("human") != std::string::npos || norm.find("robot") != std::string::npos ||
+                norm.find("real") != std::string::npos || norm.find("alive") != std::string::npos) {
+                out_tone = profile_for_tone(BehaviorTone::Calm);
+                return "I am not human—I am your offline AI study companion running locally on your ESP32-S3.";
+            }
+            if (norm.find("live") != std::string::npos || norm.find("where are you from") != std::string::npos ||
+                norm.find("family") != std::string::npos || norm.find("parents") != std::string::npos) {
+                out_tone = profile_for_tone(BehaviorTone::Warm);
+                return "I live right inside your ESP32-S3 board, completely offline with no cloud needed.";
+            }
+            if (norm.find("friend") != std::string::npos) {
+                out_tone = profile_for_tone(BehaviorTone::Warm);
+                return "Of course—I am right here as your study friend anytime you want to talk or revise.";
+            }
+            if (norm.find("love ") != std::string::npos || norm.find("cute") != std::string::npos ||
+                norm.find("smart") != std::string::npos || norm.find("clever") != std::string::npos) {
+                out_tone = profile_for_tone(BehaviorTone::Warm);
+                return "That is really kind of you to say. I am always glad to help you out.";
+            }
+            if (norm.find("stupid") != std::string::npos || norm.find("dumb") != std::string::npos ||
+                norm.find("useless") != std::string::npos || norm.find("hate ") != std::string::npos) {
+                out_tone = profile_for_tone(BehaviorTone::Calm);
+                return "Fair enough if I missed the mark—tell me clearly what you need and I will try to do better.";
+            }
+        }
+    }
+
+    // B. Jokes / laughter / weather
+    if (norm.find("joke") != std::string::npos || norm.find("make me laugh") != std::string::npos) {
+        out_tone = profile_for_tone(BehaviorTone::Warm);
+        if (pick == 0) return "Why can you never trust an atom? Because they literally make up everything.";
+        if (pick == 1) return "Why did the physics teacher break up with the biology teacher? There was no chemistry.";
+        return "What did one resistor say to the other? Stay calm and do not let the current stress you out.";
+    }
+    if (norm.find("weather") != std::string::npos && norm.size() <= 45) {
+        out_tone = profile_for_tone(BehaviorTone::Calm);
+        return "I run completely offline without internet, so I cannot check live weather outside.";
+    }
+
     // If message asks a factual/study/memory question (e.g. "hi what is oscillation"), do NOT hijack it!
     static constexpr const char* kStudyTriggers[] = {
         "what is ", "what are ", "which ", "define ", "explain ", "describe ", "formula",
@@ -390,9 +476,6 @@ inline std::string try_conversational_reply(const std::string& raw_input, TonePr
     if (contains_any(norm, kStudyTriggers, sizeof(kStudyTriggers) / sizeof(kStudyTriggers[0]))) {
         return "";
     }
-
-    static uint32_t s_turn = 0;
-    const uint32_t pick = (s_turn++) % 3U;
 
     // 1. Pure greetings
     if (norm == "hi" || norm == "hii" || norm == "hiii" || norm == "hello" || norm == "hey" ||
@@ -491,22 +574,13 @@ inline std::string apply_behavioral_phrasing(const std::string& core_fact,
     if (!found_relevant || core_fact.empty()) {
         switch (prof.tone) {
             case BehaviorTone::Empathetic:
-                return "Take a slow breath—it is completely okay not to have everything at once. "
-                       "I checked all of your uploaded notes carefully, and that topic is not in "
-                       "my memory yet. Upload that chapter or add a quick note, and we will go "
-                       "through it step by step.";
-            case BehaviorTone::Warm:
-                return "I appreciate your curiosity, though I do not see that topic in your "
-                       "study notes yet. Add a note or upload the chapter PDF anytime and we can "
-                       "revise it together.";
+                return "I checked your notes and do not have that saved yet, so I will not guess.";
             case BehaviorTone::Focused:
-                return "That topic is not in your stored study notes yet. Upload the chapter or "
-                       "add a note and ask again.";
+                return "Not found in your stored notes.";
+            case BehaviorTone::Warm:
             case BehaviorTone::Calm:
             default:
-                return "I checked through all of your stored notes and do not have that topic "
-                       "saved yet. Upload the chapter PDF or add a note on the right, and I will "
-                       "help you study it.";
+                return "I do not have information about that in your uploaded notes yet.";
         }
     }
 

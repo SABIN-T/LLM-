@@ -609,26 +609,33 @@ inline std::string synthesize_multi_perspective(const std::string& raw_question,
         return apply_behavioral_phrasing("", false, tone);
     }
 
-    const std::string q_low = to_lower_copy(raw_question + " " + hits[0].text);
+    const std::string q_only = to_lower_copy(raw_question);
+    const std::string q_low  = to_lower_copy(raw_question + " " + hits[0].text);
     std::string out = apply_behavioral_phrasing(hits[0].text, true, tone);
 
-    // Perspective 2: Add a distinct supporting fact/example if strongly relevant
-    if (hits.size() >= 2 && hits[1].similarity >= 0.12f && hits[1].id != hits[0].id &&
-        tone.tone != BehaviorTone::Focused) {
-        out += "\nAdditional Perspective From Your Notes: " + hits[1].text;
-    }
+    const bool asked_what_if = (q_only.find("what if") != std::string::npos ||
+                                q_only.find("effect") != std::string::npos ||
+                                q_only.find("happens") != std::string::npos);
+    const bool asked_trap    = (q_only.find("mistake") != std::string::npos ||
+                                q_only.find("trap") != std::string::npos ||
+                                q_only.find("watch out") != std::string::npos ||
+                                q_only.find("exam tip") != std::string::npos);
 
-    // Perspective 3: Add verified Cause-and-Effect & Exam Watch-Out if applicable
-    for (const auto& r : kWhatIfRules) {
-        if (q_low.find(r.kw1) != std::string::npos || q_low.find(r.kw2) != std::string::npos) {
-            out += "\nCause-and-Effect View: " + std::string(r.if_increase);
-            break;
+    // Only append What-If or Exam Watch-Out when the student specifically asks for them (answer-only default)
+    if (asked_what_if) {
+        for (const auto& r : kWhatIfRules) {
+            if (q_low.find(r.kw1) != std::string::npos || q_low.find(r.kw2) != std::string::npos) {
+                out += "\nWhat-If: " + std::string(r.if_increase);
+                break;
+            }
         }
     }
-    for (const auto& p : kExamPitfalls) {
-        if (q_low.find(p.kw1) != std::string::npos || q_low.find(p.kw2) != std::string::npos) {
-            out += "\nExam Watch-Out: " + std::string(p.tip);
-            break;
+    if (asked_trap) {
+        for (const auto& p : kExamPitfalls) {
+            if (q_low.find(p.kw1) != std::string::npos || q_low.find(p.kw2) != std::string::npos) {
+                out += "\nExam Watch-Out: " + std::string(p.tip);
+                break;
+            }
         }
     }
     return out;
