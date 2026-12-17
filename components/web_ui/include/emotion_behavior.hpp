@@ -407,10 +407,37 @@ private:
     std::vector<ChatTurn> turns_;
 };
 
-/// Handle everyday student conversation (greetings, check-ins, feelings, thanks, goodbyes)
-/// cleanly without falsely searching textbook facts. Returns empty string if the message
-/// contains a real study/factual question so it continues to HDC + TinyLLM.
-inline std::string try_conversational_reply(const std::string& raw_input, ToneProfile& out_tone) {
+/// Tracks active dialogue state so agents stay context-aware across back-and-forth turns.
+enum class PendingBotPrompt {
+    None = 0,
+    AskDay,
+    AskHealth,
+    AskMeal,
+    AskMind,
+    AskStudyTopic
+};
+
+struct DialogueContextState {
+    std::string      active_agent   = "Daily Friend Agent";
+    PendingBotPrompt pending_prompt = PendingBotPrompt::None;
+    int              casual_streak  = 0;
+
+    void mark_study_turn(const std::string& agent_name) {
+        active_agent   = agent_name;
+        pending_prompt = PendingBotPrompt::None;
+        casual_streak  = 0;
+    }
+};
+
+/// Handle everyday student conversation with stateful dialogue context (remembers when the AI
+/// just asked "How is your day going?", "How is your health?", "Did you eat?", etc. so short
+/// human replies like "good", "not bad", "yes", "no" STAY inside Daily Friend Agent!).
+inline std::string try_conversational_reply(const std::string& raw_input,
+                                            ToneProfile& out_tone,
+                                            DialogueContextState* ctx = nullptr) {
+    static DialogueContextState s_default_ctx;
+    DialogueContextState& dctx = ctx ? *ctx : s_default_ctx;
+
     std::string q = to_lower_copy(raw_input);
     // Strip leading/trailing whitespace & punctuation
     std::string clean;
@@ -437,8 +464,77 @@ inline std::string try_conversational_reply(const std::string& raw_input, TonePr
 
     static uint32_t s_turn = 0;
     const uint32_t pick = (s_turn++) % 3U;
-
     const std::string padded = " " + norm + " ";
+
+    auto finish_casual = [&](const std::string& reply,
+                             BehaviorTone tone_kind,
+                             PendingBotPrompt next_prompt) -> std::string {
+        out_tone = (tone_kind == BehaviorTone::Empathetic)
+                       ? ToneProfile{BehaviorTone::Empathetic, "Daily Friend Agent", 214.0f, 0.96f}
+                       : ToneProfile{tone_kind, "Daily Friend Agent", 224.0f, 1.04f};
+        dctx.active_agent   = "Daily Friend Agent";
+        dctx.pending_prompt = next_prompt;
+        ++dctx.casual_streak;
+        return reply;
+    };
+
+    // 0. Context-Aware Reply to the AI's OWN previous question (e.g., AI asked "How is your day going?" -> User says "good"!)
+    if (dctx.pending_prompt != PendingBotPrompt::None && norm.size() <= 45) {
+        static constexpr const char* kPosShort[] = {
+            "good", "very good", "pretty good", "great", "fine", "well", "doing well", "going well",
+            "going good", "not bad", "nice", "awesome", "super", "cool", "amazing", "wonderful",
+            "alright", "all good", "better", "much better", "happy", "okay", "ok"
+        };
+        static constexpr const char* kNegShort[] = {
+            "bad", "not good", "not great", "rough", "tough", "terrible", "awful", "horrible",
+            "busy", "hectic", "stressful", "boring", "meh", "so so", "okayish", "not well", "sick", "tired"
+        };
+        static constexpr const char* kYesShort[] = {
+            "yes", "yeah", "yep", "yup", "sure", "i did", "yes i did", "already", "already ate", "already did", "done"
+        };
+        static constexpr const char* kNoShort[] = {
+            "no", "nope", "nah", "not yet", "not really", "nothing", "nothing much", "none", "no idea"
+        };
+
+        auto eq_any = [&](const char* const* list, size_t n) {
+            for (size_t i = 0; i < n; ++i) {
+                if (norm == list[i]) return true;
+            }
+            return false;
+        };
+
+        if (dctx.pending_prompt == PendingBotPrompt::AskDay || dctx.pending_prompt == PendingBotPrompt::AskHealth) {
+            if (eq_any(kPosShort, sizeof(kPosShort) / sizeof(kPosShort[0]))) {
+                return finish_casual(
+                    dctx.pending_prompt == PendingBotPrompt::AskHealth
+                        ? "Glad to hear your health is good. Tell me whenever you want to chat or study something."
+                        : "Glad to hear your day is going well. Tell me whenever you want to chat or revise a topic.",
+                    BehaviorTone::Warm, PendingBotPrompt::AskStudyTopic);
+            }
+            if (eq_any(kNegShort, sizeof(kNegShort) / sizeof(kNegShort[0]))) {
+                return finish_casual(
+                    "Sorry to hear it has been a rough stretch. Take it easy on yourself—we can keep things light or just talk.",
+                    BehaviorTone::Empathetic, PendingBotPrompt::None);
+            }
+        }
+        if (dctx.pending_prompt == PendingBotPrompt::AskMeal) {
+            if (eq_any(kYesShort, sizeof(kYesShort) / sizeof(kYesShort[0]))) {
+                return finish_casual("Good—proper food keeps your focus sharp. Ready to study or just relax for a minute?",
+                                     BehaviorTone::Warm, PendingBotPrompt::None);
+            }
+            if (eq_any(kNoShort, sizeof(kNoShort) / sizeof(kNoShort[0]))) {
+                return finish_casual("Go grab a quick bite or some water soon—it really helps your energy.",
+                                     BehaviorTone::Warm, PendingBotPrompt::None);
+            }
+        }
+        if (dctx.pending_prompt == PendingBotPrompt::AskMind || dctx.pending_prompt == PendingBotPrompt::AskStudyTopic) {
+            if (eq_any(kNoShort, sizeof(kNoShort) / sizeof(kNoShort[0])) || norm == "just chilling" || norm == "just talking") {
+                return finish_casual("No rush at all—I am right here whenever a question comes to mind.",
+                                     BehaviorTone::Warm, PendingBotPrompt::None);
+            }
+        }
+    }
+
     const bool talks_to_ai =
         (padded.find(" you ") != std::string::npos || padded.find(" your ") != std::string::npos ||
          padded.find(" u ") != std::string::npos || padded.find(" ur ") != std::string::npos ||
@@ -456,69 +552,60 @@ inline std::string try_conversational_reply(const std::string& raw_input, TonePr
                 "feeling", "feelings", "mood", "doing", "alright", "okay", " ok ", "good", "fine"
             };
             if (contains_any(padded, kHealthMood, sizeof(kHealthMood) / sizeof(kHealthMood[0]))) {
-                out_tone = profile_for_tone(BehaviorTone::Warm);
                 if (norm.find("feeling") != std::string::npos &&
                     (norm.find("do ") != std::string::npos || norm.find("have ") != std::string::npos)) {
-                    return "I do not have human feelings like people do, though I always try to talk kindly and keep things calm for you.";
+                    return finish_casual(
+                        "I do not have human feelings like people do, though I always try to talk kindly and keep things calm for you.",
+                        BehaviorTone::Warm, PendingBotPrompt::None);
                 }
-                if (pick == 0) return "My health is great—no colds or headaches over here since I run digitally on your device. How is your health today?";
-                if (pick == 1) return "I am doing completely fine and running smoothly. How are you feeling today?";
-                return "All systems are healthy and wide awake over here. How are you doing?";
+                if (pick == 0) return finish_casual("My health is great—no colds or headaches over here since I run digitally on your device. How is your health today?", BehaviorTone::Warm, PendingBotPrompt::AskHealth);
+                if (pick == 1) return finish_casual("I am doing completely fine and running smoothly. How are you feeling today?", BehaviorTone::Warm, PendingBotPrompt::AskHealth);
+                return finish_casual("All systems are healthy and wide awake over here. How is your day going?", BehaviorTone::Warm, PendingBotPrompt::AskDay);
             }
             static constexpr const char* kFoodWords[] = {
                 "eat", "eaten", "ate", "food", "lunch", "dinner", "breakfast", "hungry", "coffee", "tea", "water"
             };
             if (contains_any(norm, kFoodWords, sizeof(kFoodWords) / sizeof(kFoodWords[0]))) {
-                out_tone = profile_for_tone(BehaviorTone::Warm);
-                return "I run on electricity instead of food, so I never get hungry. Did you eat properly today?";
+                return finish_casual("I run on electricity instead of food, so I never get hungry. Did you eat properly today?", BehaviorTone::Warm, PendingBotPrompt::AskMeal);
             }
             if (norm.find("sleep") != std::string::npos || norm.find("awake") != std::string::npos ||
                 norm.find("dream") != std::string::npos) {
-                out_tone = profile_for_tone(BehaviorTone::Warm);
-                return "I do not need sleep, so I am always awake whenever you want to chat or study.";
+                return finish_casual("I do not need sleep, so I am always awake whenever you want to chat or study.", BehaviorTone::Warm, PendingBotPrompt::None);
             }
             if (norm.find("how old") != std::string::npos || norm.find("age") != std::string::npos ||
                 norm.find("birthday") != std::string::npos) {
-                out_tone = profile_for_tone(BehaviorTone::Warm);
-                return "I do not age like a person, though I speak with a friendly twenty-year-old study-partner vibe.";
+                return finish_casual("I do not age like a person, though I speak with a friendly twenty-year-old study-partner vibe.", BehaviorTone::Warm, PendingBotPrompt::None);
             }
             if (norm.find("human") != std::string::npos || norm.find("robot") != std::string::npos ||
                 norm.find("real") != std::string::npos || norm.find("alive") != std::string::npos) {
-                out_tone = profile_for_tone(BehaviorTone::Calm);
-                return "I am not human—I am your offline AI study companion running locally on your ESP32-S3.";
+                return finish_casual("I am not human—I am your offline AI study companion running locally on your ESP32-S3.", BehaviorTone::Calm, PendingBotPrompt::None);
             }
             if (norm.find("live") != std::string::npos || norm.find("where are you from") != std::string::npos ||
                 norm.find("family") != std::string::npos || norm.find("parents") != std::string::npos) {
-                out_tone = profile_for_tone(BehaviorTone::Warm);
-                return "I live right inside your ESP32-S3 board, completely offline with no cloud needed.";
+                return finish_casual("I live right inside your ESP32-S3 board, completely offline with no cloud needed.", BehaviorTone::Warm, PendingBotPrompt::None);
             }
             if (norm.find("friend") != std::string::npos) {
-                out_tone = profile_for_tone(BehaviorTone::Warm);
-                return "Of course—I am right here as your study friend anytime you want to talk or revise.";
+                return finish_casual("Of course—I am right here as your study friend anytime you want to talk or revise.", BehaviorTone::Warm, PendingBotPrompt::None);
             }
             if (norm.find("love ") != std::string::npos || norm.find("cute") != std::string::npos ||
                 norm.find("smart") != std::string::npos || norm.find("clever") != std::string::npos) {
-                out_tone = profile_for_tone(BehaviorTone::Warm);
-                return "That is really kind of you to say. I am always glad to help you out.";
+                return finish_casual("That is really kind of you to say. I am always glad to help you out.", BehaviorTone::Warm, PendingBotPrompt::None);
             }
             if (norm.find("stupid") != std::string::npos || norm.find("dumb") != std::string::npos ||
                 norm.find("useless") != std::string::npos || norm.find("hate ") != std::string::npos) {
-                out_tone = profile_for_tone(BehaviorTone::Calm);
-                return "Fair enough if I missed the mark—tell me clearly what you need and I will try to do better.";
+                return finish_casual("Fair enough if I missed the mark—tell me clearly what you need and I will try to do better.", BehaviorTone::Calm, PendingBotPrompt::None);
             }
         }
     }
 
     // B. Jokes / laughter / weather
     if (norm.find("joke") != std::string::npos || norm.find("make me laugh") != std::string::npos) {
-        out_tone = profile_for_tone(BehaviorTone::Warm);
-        if (pick == 0) return "Why can you never trust an atom? Because they literally make up everything.";
-        if (pick == 1) return "Why did the physics teacher break up with the biology teacher? There was no chemistry.";
-        return "What did one resistor say to the other? Stay calm and do not let the current stress you out.";
+        if (pick == 0) return finish_casual("Why can you never trust an atom? Because they literally make up everything.", BehaviorTone::Warm, PendingBotPrompt::None);
+        if (pick == 1) return finish_casual("Why did the physics teacher break up with the biology teacher? There was no chemistry.", BehaviorTone::Warm, PendingBotPrompt::None);
+        return finish_casual("What did one resistor say to the other? Stay calm and do not let the current stress you out.", BehaviorTone::Warm, PendingBotPrompt::None);
     }
     if (norm.find("weather") != std::string::npos && norm.size() <= 45) {
-        out_tone = profile_for_tone(BehaviorTone::Calm);
-        return "I run completely offline without internet, so I cannot check live weather outside.";
+        return finish_casual("I run completely offline without internet, so I cannot check live weather outside.", BehaviorTone::Calm, PendingBotPrompt::None);
     }
 
     // If message asks a factual/study/memory question (e.g. "hi what is oscillation"), do NOT hijack it!
@@ -536,88 +623,81 @@ inline std::string try_conversational_reply(const std::string& raw_input, TonePr
     // 1. Pure greetings
     if (norm == "hi" || norm == "hii" || norm == "hiii" || norm == "hello" || norm == "hey" ||
         norm == "yo" || norm == "hiya" || norm == "good morning" || norm == "good afternoon" ||
-        norm == "good evening" || norm == "hi there" || norm == "hello there" || norm == "hey there") {
-        out_tone = profile_for_tone(BehaviorTone::Warm);
+        norm == "good evening" || norm == "hi there" || norm == "hello there" || norm == "hey there" || norm == "namaste") {
         if (norm == "good morning") {
-            return "Good morning. I hope your day is off to a steady start. What subject would you like to look at first?";
+            return finish_casual("Good morning. How is your day starting off?", BehaviorTone::Warm, PendingBotPrompt::AskDay);
         }
         if (norm == "good evening") {
-            return "Good evening. Ready for a calm study session or a quick review before you wrap up for the day?";
+            return finish_casual("Good evening. How was your day?", BehaviorTone::Warm, PendingBotPrompt::AskDay);
         }
-        if (pick == 0) return "Hello. Good to see you here. What are we studying today, or would you just like to talk for a minute?";
-        if (pick == 1) return "Hey there. I am right here and ready whenever you are. What topic is on your mind today?";
-        return "Hi. Glad you stopped by. Tell me what you are working on and we can go through it together.";
+        if (pick == 0) return finish_casual("Hello. Good to see you here—what is on your mind today?", BehaviorTone::Warm, PendingBotPrompt::AskMind);
+        if (pick == 1) return finish_casual("Hey there. I am right here—how is your day going?", BehaviorTone::Warm, PendingBotPrompt::AskDay);
+        return finish_casual("Hi. Glad you stopped by—how are you doing today?", BehaviorTone::Warm, PendingBotPrompt::AskDay);
     }
 
     // 2. How are you / check-ins
     if (norm.find("how are you") != std::string::npos || norm == "whats up" ||
         norm == "what's up" || norm == "sup" || norm.find("how is it going") != std::string::npos ||
-        norm.find("how are u") != std::string::npos) {
-        out_tone = profile_for_tone(BehaviorTone::Warm);
-        if (pick == 0) return "I am doing great and fully ready to help. How are you feeling about your studies today?";
-        return "Doing well over here, running quietly on your device. How is your day going so far?";
+        norm.find("how are u") != std::string::npos || norm == "how r u") {
+        if (pick == 0) return finish_casual("I am doing great and ready to help. How is your day going?", BehaviorTone::Warm, PendingBotPrompt::AskDay);
+        return finish_casual("Doing well over here, running quietly on your device. How is your day going so far?", BehaviorTone::Warm, PendingBotPrompt::AskDay);
     }
 
     // 3. Identity / capabilities
     if (norm.find("who are you") != std::string::npos || norm.find("what are you") != std::string::npos ||
         norm.find("your name") != std::string::npos || norm.find("what can you do") != std::string::npos) {
-        out_tone = profile_for_tone(BehaviorTone::Calm);
-        return "I am your local offline study companion running right on your ESP32-S3. "
-               "You can upload textbook PDFs or notes, ask me study questions, do quick revision, "
-               "or just talk whenever you need a steady study partner.";
+        return finish_casual(
+            "I am your local offline study companion running right on your ESP32-S3. "
+            "You can upload textbook PDFs or notes, ask study questions, or just talk anytime.",
+            BehaviorTone::Calm, PendingBotPrompt::None);
     }
 
-    // 4. Student feelings (tired, stressed, bored, happy — without a specific topic query)
+    // 4. Student feelings & standalone short mood replies ("good", "very good", "not bad", "fine", "tired", "stressed")
+    if (norm == "good" || norm == "very good" || norm == "pretty good" || norm == "not bad" ||
+        norm == "going well" || norm == "going good" || norm == "all good" || norm == "fine" ||
+        norm == "doing good" || norm == "feeling good" || norm == "i am fine" || norm == "im fine" ||
+        norm == "i am good" || norm == "im good" || norm == "happy" || norm == "great") {
+        return finish_casual("Glad to hear that. Tell me whenever you want to chat or study something.", BehaviorTone::Warm, PendingBotPrompt::AskStudyTopic);
+    }
+    if (norm == "bad" || norm == "not good" || norm == "rough" || norm == "busy" || norm == "so so" || norm == "meh") {
+        return finish_casual("Sounds like a heavy day. Take it slow and let me know whenever you feel ready to talk or study.", BehaviorTone::Empathetic, PendingBotPrompt::None);
+    }
     if (norm.find("tired") != std::string::npos || norm.find("sleepy") != std::string::npos ||
         norm.find("exhausted") != std::string::npos) {
-        out_tone = profile_for_tone(BehaviorTone::Empathetic);
-        return "Studying when you are tired is really tough. Take a five-minute breather, grab some water, "
-               "and when you are ready we can review just one small concept without rushing.";
+        return finish_casual("Take a five-minute breather and grab some water—studying while exhausted never sticks well.", BehaviorTone::Empathetic, PendingBotPrompt::None);
     }
     if (norm.find("stressed") != std::string::npos || norm.find("nervous") != std::string::npos ||
         norm.find("worried") != std::string::npos || norm.find("overwhelmed") != std::string::npos ||
         norm.find("scared") != std::string::npos) {
-        out_tone = profile_for_tone(BehaviorTone::Empathetic);
-        return "Take a slow breath. Exam pressure makes everything feel heavier than it really is. "
-               "You do not have to master the whole syllabus at once—pick just one topic right now and we will clear it up calmly.";
+        return finish_casual("Take a slow breath. Pick just one small topic right now and we will clear it up calmly.", BehaviorTone::Empathetic, PendingBotPrompt::AskStudyTopic);
     }
     if (norm.find("bored") != std::string::npos || norm.find("dont feel like") != std::string::npos ||
         norm.find("don't feel like") != std::string::npos) {
-        out_tone = profile_for_tone(BehaviorTone::Calm);
-        return "Every student hits that wall sometimes. The easiest way past it is a two-minute check on "
-               "just one short concept—ask me anything from your notes and we will keep it light.";
-    }
-    if (norm.find("i am fine") != std::string::npos || norm.find("im fine") != std::string::npos ||
-        norm.find("i am good") != std::string::npos || norm.find("im good") != std::string::npos ||
-        norm.find("doing good") != std::string::npos || norm.find("feeling good") != std::string::npos) {
-        out_tone = profile_for_tone(BehaviorTone::Warm);
-        return "Glad to hear that. Whenever you want to revise a chapter or test yourself on a topic, just ask.";
+        return finish_casual("Happens to everyone. Try a quick two-minute look at one short concept, or take a short break.", BehaviorTone::Calm, PendingBotPrompt::None);
     }
 
     // 5. Thanks / praise
     if (norm == "thanks" || norm == "thank you" || norm == "thx" || norm == "thank u" ||
-        norm == "good job" || norm == "nice" || norm == "awesome" || norm == "great" ||
+        norm == "good job" || norm == "nice" || norm == "awesome" ||
         norm == "you are helpful" || norm == "helpful") {
-        out_tone = profile_for_tone(BehaviorTone::Warm);
-        if (pick == 0) return "You are very welcome. Keep going—you are making solid progress.";
-        return "Anytime. I am always here whenever the next question comes up.";
+        if (pick == 0) return finish_casual("You are very welcome.", BehaviorTone::Warm, PendingBotPrompt::None);
+        return finish_casual("Anytime—glad to help.", BehaviorTone::Warm, PendingBotPrompt::None);
     }
 
     // 6. Goodbyes
     if (norm == "bye" || norm == "goodbye" || norm == "see you" || norm == "see ya" ||
         norm == "good night" || norm == "gn" || norm == "talk later" || norm == "cya") {
-        out_tone = profile_for_tone(BehaviorTone::Calm);
         if (norm == "good night" || norm == "gn") {
-            return "Good night. Rest well—your brain locks in what you studied while you sleep. Your notes will be right here tomorrow.";
+            return finish_casual("Good night. Rest well—your notes will be right here tomorrow.", BehaviorTone::Calm, PendingBotPrompt::None);
         }
-        return "Take care. All of your study notes stay saved here offline whenever you want to pick back up.";
+        return finish_casual("Take care. See you next time.", BehaviorTone::Calm, PendingBotPrompt::None);
     }
 
     // 7. Short acknowledgments
     if (norm == "ok" || norm == "okay" || norm == "got it" || norm == "understood" ||
-        norm == "cool" || norm == "yes" || norm == "yeah" || norm == "sure" || norm == "alright") {
-        out_tone = profile_for_tone(BehaviorTone::Calm);
-        return "Sounds good. Tell me what you want to explore or revise next whenever you are ready.";
+        norm == "cool" || norm == "yes" || norm == "yeah" || norm == "sure" || norm == "alright" ||
+        norm == "nothing" || norm == "nothing much" || norm == "nope" || norm == "no") {
+        return finish_casual("Sounds good.", BehaviorTone::Calm, PendingBotPrompt::None);
     }
 
     return "";

@@ -23,9 +23,9 @@ from pathlib import Path
 from typing import List, Tuple
 
 ABSTENTION_REPLIES = [
-    "I checked through all of your uploaded study notes carefully, and that topic is not saved yet. Upload that chapter or add a short note and we will study it together.",
-    "Take a breath—it is completely fine to pause when a note is missing. I do not see that information in my memory yet, so add it anytime and I will keep it ready for you.",
-    "I appreciate the question, though that topic is not covered in your stored study notes yet.",
+    "I do not have information about that in your uploaded notes yet.",
+    "I checked your stored notes and do not have that saved yet, so I will not guess.",
+    "Not found in your stored notes.",
 ]
 
 # Student-mentor human-friend behavioral phrasing (strictly NO emojis — patient, encouraging, exam-ready)
@@ -314,23 +314,123 @@ def make_templates() -> List[Tuple[str, List[str], List[str]]]:
     for fact, qs, ans in followup_samples:
         pool.append((fact, qs, ans))
 
-    # 12. Everyday student small talk (greetings, check-ins, encouragement — zero emojis)
+    # 11D. Multi-Subject & External Uploaded Data Grounded Q&A (Chemistry, Biology, Math, CS, Geography, History, Grammar, Custom Data)
+    # Teaches the 4,096-token BPE vocabulary and 11M TinyLLM to connect words and fluently rewrite ANY external document!
+    multi_subject_samples = [
+        (
+            "An atom consists of a central nucleus containing positively charged protons and neutral neutrons, surrounded by negatively charged electrons.",
+            ["What is an atom made of?", "Explain atomic structure.", "What particles are inside the nucleus?"],
+            ["An atom has a central nucleus of positive protons and neutral neutrons, with negatively charged electrons moving around it."],
+        ),
+        (
+            "Acids release hydrogen ions (H+) in water and turn blue litmus red, while bases release hydroxide ions (OH-) and turn red litmus blue.",
+            ["What is the difference between an acid and a base?", "How do acids affect litmus paper?", "Compare acid and base."],
+            ["Acids release hydrogen ions in water and turn blue litmus paper red, whereas bases release hydroxide ions and turn red litmus paper blue."],
+        ),
+        (
+            "A catalyst speeds up a chemical reaction by lowering activation energy without being permanently consumed.",
+            ["What does a catalyst do?", "How does a catalyst speed up a reaction?"],
+            ["A catalyst accelerates a chemical reaction by lowering the activation energy needed, and it remains unchanged afterward."],
+        ),
+        (
+            "Photosynthesis uses sunlight, water, and carbon dioxide inside chlorophyll to produce glucose and release oxygen.",
+            ["What is photosynthesis?", "What do plants produce during photosynthesis?", "Why is chlorophyll needed?"],
+            ["During photosynthesis, plants use sunlight, water, and carbon dioxide with chlorophyll to make glucose and release oxygen."],
+        ),
+        (
+            "Mitochondria break down glucose during cellular respiration to generate ATP, the main energy currency of the cell.",
+            ["Why are mitochondria called the powerhouse of the cell?", "What is the role of mitochondria?", "How does a cell make ATP?"],
+            ["Mitochondria convert glucose into ATP during cellular respiration, supplying usable energy for the entire cell."],
+        ),
+        (
+            "Osmosis is the movement of water molecules across a semi-permeable membrane from higher water concentration to lower concentration.",
+            ["What is osmosis?", "Explain osmosis in simple words."],
+            ["Osmosis is the flow of water through a semi-permeable membrane from where water is more concentrated to where it is less concentrated."],
+        ),
+        (
+            "Ohm's law states that voltage across a conductor equals current multiplied by resistance (V = I * R) at constant temperature.",
+            ["What is Ohm's law?", "State the formula for Ohm's law.", "What happens to current if resistance increases?"],
+            ["Ohm's law says voltage equals current times resistance (V = I * R) at constant temperature, so increasing resistance reduces current for the same voltage."],
+        ),
+        (
+            "The Pythagorean theorem states that in a right-angled triangle, the square of the hypotenuse equals the sum of the squares of the other two sides (a^2 + b^2 = c^2).",
+            ["What is the Pythagorean theorem?", "Explain a^2 + b^2 = c^2."],
+            ["In any right-angled triangle, the Pythagorean theorem states that the hypotenuse squared equals the sum of the squares of the other two sides."],
+        ),
+        (
+            "Probability measures how likely an event is to happen on a scale from 0 (impossible) to 1 (certain).",
+            ["What is probability?", "What range of values can probability have?"],
+            ["Probability expresses how likely an event is, ranging from 0 for an impossible event to 1 for a certain event."],
+        ),
+        (
+            "An algorithm is a finite, step-by-step set of instructions designed to solve a problem or compute a result.",
+            ["What is an algorithm?", "Define algorithm in simple terms."],
+            ["An algorithm is a clear, step-by-step procedure that solves a problem or finishes a task in a finite number of steps."],
+        ),
+        (
+            "RAM stores active programs and data temporarily while a device is powered on, whereas flash memory keeps data permanently when power is off.",
+            ["What is the difference between RAM and flash memory?", "Compare RAM and flash storage."],
+            ["RAM holds temporary working data while power is on, while flash memory stores data permanently even after the device turns off."],
+        ),
+        (
+            "Earth's atmosphere is a layered blanket of gases—mostly nitrogen and oxygen—that protects life from harmful radiation and regulates climate.",
+            ["What is the atmosphere made of?", "Why is Earth's atmosphere important?"],
+            ["Earth's atmosphere is mostly nitrogen and oxygen, forming a protective gas layer that shields life from radiation and keeps temperatures balanced."],
+        ),
+        (
+            "A constitution is the supreme set of written principles and laws that defines how a country is governed and protects citizens' rights.",
+            ["What is a constitution?", "Why does a country need a constitution?"],
+            ["A constitution is the highest legal framework of a country, setting up how the government operates and safeguarding citizens' rights."],
+        ),
+        (
+            "A synonym is a word with nearly the same meaning as another word, while an antonym is a word with the opposite meaning.",
+            ["What is the difference between synonym and antonym?", "Define synonym and antonym."],
+            ["A synonym shares a similar meaning with another word, whereas an antonym has the opposite meaning."],
+        ),
+        (
+            "Project Pot uses a soil moisture sensor connected to GPIO 34 to trigger a water pump automatically when moisture drops below 30 percent.",
+            ["How does Project Pot water plants?", "Which pin is the moisture sensor on?", "When does the pump turn on?"],
+            ["Project Pot reads soil moisture on GPIO 34 and turns on the water pump automatically whenever moisture falls below 30 percent."],
+        ),
+    ]
+    for fact, qs, ans in multi_subject_samples:
+        pool.append((fact, qs, ans))
+
+    # 12. Everyday student small talk & stateful multi-turn replies (zero emojis, natural 20yo friend tone)
     casual_chats = [
         (["Hi", "Hello", "Hey there"], [
-            "Hello. Good to see you here. What subject are we studying today?",
-            "Hey there. I am right here and ready whenever you want to start studying.",
+            "Hello. Good to see you here—what is on your mind today?",
+            "Hey there. I am right here—how is your day going?",
         ]),
-        (["How are you?", "What's up?"], [
-            "I am doing well and ready to help. How are you feeling about your studies today?",
+        (["How are you?", "How is your health?", "How is you health", "What's up?"], [
+            "My health is great—no colds or headaches over here since I run on your device. How is your health today?",
+            "Doing well over here, running locally and smoothly. How is your day going?",
+        ]),
+        (["Good", "Very good", "Not bad", "Doing great", "Fine"], [
+            "Glad to hear that. Tell me whenever you want to chat or study something.",
+        ]),
+        (["Bad", "Rough day", "Busy"], [
+            "Sorry to hear it has been a rough stretch. Take it easy on yourself—we can keep things light or just talk.",
+        ]),
+        (["Did you eat?", "Are you hungry?"], [
+            "I run on electricity instead of food, so I never get hungry. Did you eat properly today?",
+        ]),
+        (["Do you sleep?", "Are you human?"], [
+            "I am your offline AI study companion on ESP32-S3, so I do not need sleep and am always ready when you need me.",
+        ]),
+        (["Tell me a joke"], [
+            "Why can you never trust an atom? Because they literally make up everything.",
         ]),
         (["I am tired", "I am stressed about my exam"], [
-            "Take a slow breath. Exam pressure makes everything feel heavier than it is—let us tackle just one small topic calmly together.",
+            "Take a slow breath. Pick just one small topic right now and we will clear it up calmly.",
         ]),
         (["Thanks", "Thank you"], [
-            "You are very welcome. Keep going—you are making steady progress.",
+            "You are very welcome.",
+            "Anytime—glad to help.",
         ]),
         (["Bye", "Good night"], [
-            "Take care and rest well. All of your study notes stay safely saved here whenever you return.",
+            "Good night. Rest well—your notes will be right here tomorrow.",
+            "Take care. See you next time.",
         ]),
     ]
     for qs, ans in casual_chats:

@@ -61,6 +61,7 @@ static QueueHandle_t        g_llm_queue   = nullptr;
 static SemaphoreHandle_t    g_rag_mutex   = nullptr;
 static webui::FollowUpMemory   g_followup;
 static webui::WeakTopicTracker g_weak_tracker;
+static webui::DialogueContextState g_dialogue_ctx;
 static volatile bool        g_voice_en    = false;
 static bool                 g_i2s_ready   = false;
 
@@ -146,9 +147,9 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
 
     const std::string safe_question = webui::sanitize_prompt_injection(question);
 
-    /* Fast conversational chat path (< 1 ms): handles "hi", "how are you", "I'm tired", "thanks", "bye"
-     * naturally like a student mentor without falsely querying textbook facts! */
-    const std::string chat_reply = webui::try_conversational_reply(safe_question, tone);
+    /* Fast stateful conversational chat path (< 1 ms): keeps Daily Friend Agent sticky across
+     * back-and-forth answers ("How is your day?" -> "good") without wrongly switching to textbook search! */
+    const std::string chat_reply = webui::try_conversational_reply(safe_question, tone, &g_dialogue_ctx);
     resp.tone = tone.name;
     if (g_tts) {
         voice_tts_set_prosody(g_tts, tone.tts_pitch, tone.tts_speed);
@@ -165,6 +166,9 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
         if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
         return resp;
     }
+
+    /* User transitioned to a real study query -> hand off dialogue state cleanly to the routed study agent */
+    g_dialogue_ctx.mark_study_turn(tone.name);
 
     /* Instant Chat Learning on ESP32-S3: "Learn: <fact>" or "Remember: <fact>" persists straight to LittleFS! */
     const std::string q_low_chk = webui::to_lower_copy(question);

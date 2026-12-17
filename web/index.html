@@ -1605,7 +1605,28 @@
         magnet: "_c_mag", magnetic: "_c_mag", magnetism: "_c_mag",
         atom: "_c_atom", atomic: "_c_atom", electron: "_c_atom", proton: "_c_atom", neutron: "_c_atom", nucleus: "_c_atom", molecule: "_c_atom", element: "_c_atom", ion: "_c_atom",
         acid: "_c_chem", base: "_c_chem", alkali: "_c_chem", salt: "_c_chem", reaction: "_c_chem", catalyst: "_c_chem",
-        cell: "_c_bio", mitochondria: "_c_bio", dna: "_c_bio", gene: "_c_bio", photosynthesis: "_c_bio", respiration: "_c_bio", osmosis: "_c_bio", enzyme: "_c_bio",
+        compound: "_c_chem", mixture: "_c_chem", solution: "_c_chem", solvent: "_c_chem", solute: "_c_chem", bond: "_c_chem",
+        covalent: "_c_chem", ionic: "_c_chem", oxidation: "_c_chem", reduction: "_c_chem", ph: "_c_chem", polymer: "_c_chem",
+        cell: "_c_bio", mitochondria: "_c_bio", dna: "_c_bio", rna: "_c_bio", gene: "_c_bio", genetics: "_c_bio",
+        photosynthesis: "_c_bio", chlorophyll: "_c_bio", respiration: "_c_bio", osmosis: "_c_bio", diffusion: "_c_bio",
+        enzyme: "_c_bio", tissue: "_c_bio", organ: "_c_bio", ecosystem: "_c_bio", bacteria: "_c_bio", virus: "_c_bio",
+        blood: "_c_bio", heart: "_c_bio", brain: "_c_bio", neuron: "_c_bio",
+        algebra: "_c_math", geometry: "_c_math", triangle: "_c_math", circle: "_c_math", angle: "_c_math",
+        fraction: "_c_math", ratio: "_c_math", percent: "_c_math", probability: "_c_math", matrix: "_c_math",
+        polynomial: "_c_math", derivative: "_c_math", integral: "_c_math", quadratic: "_c_math", graph: "_c_math",
+        computer: "_c_cs", software: "_c_cs", hardware: "_c_cs", algorithm: "_c_cs", program: "_c_cs", python: "_c_cs",
+        memory: "_c_cs", cpu: "_c_cs", network: "_c_cs", database: "_c_cs", binary: "_c_cs", sensor: "_c_cs",
+        microcontroller: "_c_cs", esp32: "_c_cs", ai: "_c_cs",
+        earth: "_c_geo", planet: "_c_geo", solar: "_c_geo", climate: "_c_geo", weather: "_c_geo",
+        continent: "_c_geo", ocean: "_c_geo", atmosphere: "_c_geo",
+        history: "_c_hist", empire: "_c_hist", revolution: "_c_hist", constitution: "_c_hist", democracy: "_c_hist", freedom: "_c_hist",
+        grammar: "_c_lang", noun: "_c_lang", verb: "_c_lang", adjective: "_c_lang", sentence: "_c_lang", tense: "_c_lang",
+        increase: "_c_inc", increases: "_c_inc", rise: "_c_inc", grow: "_c_inc", higher: "_c_inc", double: "_c_inc",
+        decrease: "_c_dec", decreases: "_c_dec", drop: "_c_dec", fall: "_c_dec", lower: "_c_dec", reduce: "_c_dec", half: "_c_dec",
+        cause: "_c_cause", reason: "_c_cause", factor: "_c_cause",
+        effect: "_c_effect", result: "_c_effect", impact: "_c_effect", outcome: "_c_effect",
+        compare: "_c_cmp", difference: "_c_cmp", contrast: "_c_cmp", versus: "_c_cmp",
+        health: "_c_health", healthy: "_c_health", wellbeing: "_c_health", fitness: "_c_health", wellness: "_c_health",
         class: "_c_grade", standard: "_c_grade", std: "_c_grade", grade: "_c_grade",
         textbook: "_c_book", book: "_c_book", books: "_c_book", manual: "_c_book", pdf: "_c_book",
         board: "_c_board", scert: "_c_board", ncert: "_c_board", cbse: "_c_board", icse: "_c_board", kerala: "_c_board",
@@ -1721,7 +1742,7 @@
         "your yours zero"
       ).split(/\s+/));
 
-      // Built-in Academic & Everyday English Mini-Dictionary for direct "what does the word X mean?" queries
+      // Built-in Academic & Everyday English Dictionary (Physics, Chemistry, Biology, Math, CS & English)
       const ENGLISH_MINI_LEXICON = {
         equilibrium: "A state of balance where opposing forces or influences cancel out so a system stays steady or at its resting central position.",
         periodic: "Happening or repeating at regular, equal intervals of time (like a pendulum swing or a clock tick).",
@@ -1740,8 +1761,88 @@
         hypothesis: "A testable proposed explanation or 'what-if' prediction based on observation and logic.",
         derive: "To logically obtain a formula or result step by step from known laws and equations.",
         verify: "To double-check and confirm that a statement, calculation, or answer is accurate.",
-        concise: "Giving clear, complete information in just a few focused words without unnecessary filler."
+        concise: "Giving clear, complete information in just a few focused words without unnecessary filler.",
+        atom: "The smallest basic unit of a chemical element that keeps its chemical properties, made of protons, neutrons, and electrons.",
+        molecule: "Two or more atoms chemically bonded together as a single unit (such as H2O for water).",
+        element: "A pure substance made of only one kind of atom that cannot be broken down chemically into simpler substances.",
+        compound: "A substance formed when two or more different elements bond together chemically in a fixed ratio.",
+        catalyst: "A substance that speeds up a chemical reaction without being permanently used up itself.",
+        oxidation: "A chemical process where a substance loses electrons or gains oxygen.",
+        reduction: "A chemical process where a substance gains electrons or loses oxygen.",
+        osmosis: "The movement of water molecules through a semi-permeable membrane from higher water concentration to lower concentration.",
+        diffusion: "The natural spreading of particles from an area of higher concentration to lower concentration.",
+        photosynthesis: "The process by which green plants use sunlight, water, and carbon dioxide to make glucose and release oxygen.",
+        respiration: "The cellular process of breaking down glucose to release usable energy (ATP) for living organisms.",
+        mitochondria: "The energy-producing organelles inside cells often called the powerhouses of the cell.",
+        enzyme: "A biological protein catalyst that speeds up chemical reactions inside living organisms.",
+        ecosystem: "A community of living organisms interacting together with their non-living environment.",
+        voltage: "Electrical potential difference between two points that drives electric charge through a circuit (measured in volts, V).",
+        current: "The rate of flow of electric charge through a conductor (measured in amperes, A).",
+        resistance: "The property of a material or component that opposes the flow of electric current (measured in ohms).",
+        conductor: "A material (such as copper or aluminum) that allows electric charge or heat to flow easily through it.",
+        insulator: "A material (such as rubber or glass) that strongly resists the flow of electric charge or heat.",
+        velocity: "Speed in a specific direction (displacement divided by time, measured in m/s).",
+        acceleration: "The rate at which an object's velocity changes over time (measured in m/s^2).",
+        momentum: "The quantity of motion of a moving body, equal to mass multiplied by velocity (p = m * v).",
+        frequency: "The number of complete waves or oscillations passing a point per second (measured in hertz, Hz).",
+        amplitude: "The maximum displacement of a wave or oscillating object from its resting equilibrium position.",
+        wavelength: "The distance between two consecutive matching points on a wave, such as crest to crest.",
+        refraction: "The bending of light or a wave when it passes obliquely from one medium to another at a different speed.",
+        reflection: "The bouncing back of light, sound, or a wave when it hits a surface.",
+        algorithm: "A clear, step-by-step set of rules or instructions used to solve a problem or complete a computation.",
+        variable: "A named symbol or storage location whose value can change during a calculation or program.",
+        function: "A reusable rule or block of steps that takes an input and produces a predictable output.",
+        ratio: "A comparison showing how many times one quantity contains or relates to another.",
+        probability: "A numerical measure from 0 to 1 showing how likely an event is to happen.",
+        symmetry: "Balanced, matching proportions on opposite sides of a dividing line or center point.",
+        democracy: "A system of government where citizens hold power directly or through elected representatives.",
+        constitution: "The fundamental written set of principles and laws that defines how a country is governed.",
+        atmosphere: "The protective layer of gases surrounding Earth that supports life and regulates climate.",
+        gravity: "The natural attractive force pulling any two objects with mass toward each other.",
+        friction: "A contact force that resists the sliding or rolling motion between two surfaces.",
+        density: "Mass packed per unit volume of a substance (density = mass / volume).",
+        energy: "The capacity to do work or cause change, measured in joules (J).",
+        power: "The rate at which work is done or energy is transferred per second, measured in watts (W).",
+        synonym: "A word that has the same or nearly the same meaning as another word.",
+        antonym: "A word that has the opposite meaning to another word.",
+        metaphor: "A figure of speech describing one thing as if it were another to highlight a vivid similarity.",
+        analyze: "To break a complex topic or problem into smaller parts to understand how they connect.",
+        synthesize: "To combine several separate ideas or facts into one clear, unified explanation.",
+        evaluate: "To judge the importance, quality, or accuracy of information carefully.",
+        inference: "A logical conclusion reached from evidence and reasoning rather than guesswork."
       };
+
+      /** Dynamic Word-Connection Graph learned automatically from ANY uploaded external PDF/TXT/notes!
+       *  Connects companion words that co-occur in the same sentences/chunks so queries about ANY
+       *  uploaded subject or custom project find related notes even when the user uses connected terms. */
+      let uploadedWordGraph = new Map();
+      function rebuildUploadedWordGraph(facts) {
+        uploadedWordGraph = new Map();
+        const pairCounts = new Map();
+        const contentFacts = (facts || []).filter(f => !/^(agent_data_|syllabus_|ai_note_|book_metadata)/.test(f.id));
+        for (const f of contentFacts) {
+          const sentences = String(f.text || "").split(/[.!?\n]+/);
+          for (const s of sentences) {
+            const toks = Array.from(new Set(tokenizeContent(s).filter(t => t.length >= 4 && !/^\d+$/.test(t)))).slice(0, 14);
+            for (let i = 0; i < toks.length; i++) {
+              for (let j = i + 1; j < toks.length; j++) {
+                const a = toks[i], b = toks[j];
+                if (!pairCounts.has(a)) pairCounts.set(a, new Map());
+                if (!pairCounts.has(b)) pairCounts.set(b, new Map());
+                pairCounts.get(a).set(b, (pairCounts.get(a).get(b) || 0) + 1);
+                pairCounts.get(b).set(a, (pairCounts.get(b).get(a) || 0) + 1);
+              }
+            }
+          }
+        }
+        for (const [word, nbMap] of pairCounts.entries()) {
+          const top = Array.from(nbMap.entries())
+            .sort((x, y) => y[1] - x[1])
+            .slice(0, 6)
+            .map(([w]) => w);
+          if (top.length) uploadedWordGraph.set(word, top);
+        }
+      }
 
       /** Normalize compound student phrases & safely fix ONLY genuine typos (NEVER corrupt valid English!). */
       function normalizeAndConnectQuery(rawQuestion, memoryVocabFreqMap) {
@@ -1993,10 +2094,17 @@
       }
 
       let chatTurnCounter = 0;
-      /** Flexible intent-based Daily Friend conversational engine (handles greetings,
-       *  personal/silly questions with typos like "how is you health", feelings, jokes,
-       *  time/date, thanks, and goodbyes — zero emojis, direct answer only).
-       *  Returns null if the message is a real study/factual question so HDC handles it. */
+      const dialogueState = {
+        activeAgent: "daily",
+        pendingPrompt: "",   // "day" | "health" | "meal" | "mind" | "activity" | "study_topic" | ""
+        casualStreak: 0
+      };
+
+      /** Stateful, context-aware Daily Friend conversational engine:
+       *  - Remembers what question the AI just asked ("How is your day going?" -> "good")
+       *    so short human answers STAY in Daily Friend Agent instead of wrongly switching to Topic Mentor!
+       *  - Handles messy/silly personal questions ("how is you health", "did u eat", "u ok", jokes, time/date).
+       *  - Hands off cleanly to study agents the moment the user asks a real study question. */
       function tryConversationalReply(rawInput, requestedTone) {
         const norm = rawInput
           .toLowerCase()
@@ -2006,11 +2114,49 @@
         if (!norm) return null;
 
         const pick = (arr) => arr[(chatTurnCounter++) % arr.length];
-        const makeRes = (answer, defaultToneKey) => {
+        const makeRes = (answer, defaultToneKey, nextPrompt = "") => {
           const role = defaultToneKey === "empathetic" ? "support" : "daily";
           const agent = agentForRole(role, requestedTone === "auto" ? "auto" : requestedTone);
+          dialogueState.activeAgent = "daily";
+          dialogueState.pendingPrompt = nextPrompt;
+          dialogueState.casualStreak++;
           return { answer, tone: agent.name, toneObj: agent, facts: [], checkedCount: 0, isSmallTalk: true, retrieval_us: 120 };
         };
+
+        // 0. Context-Aware Reply to the AI's OWN previous question (keeps Daily Friend Agent sticky!)
+        if (dialogueState.pendingPrompt && norm.length <= 50) {
+          const posShort = /^(good|very good|pretty good|so good|great|fine|well|doing well|going well|going good|not bad|nice|awesome|super|cool|amazing|wonderful|alright|all good|better|much better|happy|okay|ok|fine thanks|good thanks|doing great|pretty great|really good)$/.test(norm);
+          const negShort = /^(bad|not good|not great|rough|tough|terrible|awful|horrible|busy|hectic|stressful|boring|meh|so so|okayish|not well|sick|tired|exhausted|not fine|pretty bad|very bad|a bit tired|a little tired)$/.test(norm);
+          const yesShort = /^(yes|yeah|yep|yup|sure|i did|yes i did|already|already ate|already did|done|of course)$/.test(norm);
+          const noShort  = /^(no|nope|nah|not yet|not really|nothing|nothing much|none|no idea|just chilling|just talking|just relaxing|nothing special)$/.test(norm);
+
+          if (dialogueState.pendingPrompt === "day" || dialogueState.pendingPrompt === "health") {
+            if (posShort) {
+              return makeRes(
+                dialogueState.pendingPrompt === "health"
+                  ? "Glad to hear your health is good. Tell me whenever you want to chat or study something."
+                  : "Glad to hear your day is going well. What would you like to talk about or study next?",
+                "warm",
+                "study_topic"
+              );
+            }
+            if (negShort) {
+              return makeRes(
+                "Sorry to hear it has been a rough stretch. Take it easy on yourself—we can keep things light or just talk.",
+                "empathetic",
+                ""
+              );
+            }
+          }
+          if (dialogueState.pendingPrompt === "meal") {
+            if (yesShort) return makeRes("Good—proper food keeps your focus sharp. Ready to study or just hang out for a minute?", "warm", "study_topic");
+            if (noShort)  return makeRes("Go grab a quick bite or some water soon—it really helps your energy.", "warm", "");
+          }
+          if (dialogueState.pendingPrompt === "mind" || dialogueState.pendingPrompt === "activity" || dialogueState.pendingPrompt === "study_topic") {
+            if (noShort) return makeRes("No rush at all—I am right here whenever a question comes to mind.", "warm", "");
+            if (posShort) return makeRes("Glad to hear that. Ask me anything whenever you are ready.", "warm", "");
+          }
+        }
 
         // Detect whether the user is talking directly ABOUT the AI ("you / your / u / ur")
         const talksToAi = /\b(you|your|yours|u|ur|you're|youre)\b/.test(norm);
@@ -2018,81 +2164,75 @@
         // A. Direct personal / silly questions aimed at the AI (checked BEFORE study-trigger guard so
         //    "how is you health", "what is your age", "what are you doing", "where do you live" ALWAYS work!)
         if (talksToAi && norm.length <= 90) {
-          // A1. Health / wellbeing / mood / status ("how is you health", "are u healthy", "u ok", "how u doing")
           if (/\b(health|healthy|wellbeing|sick|fever|cold|headache|feeling|feelings?|mood|doing|alright|okay|ok|good|fine|vibe)\b/.test(norm) &&
               !/\b(explain|define|formula|chapter|syllabus|textbook|notes)\b/.test(norm)) {
             if (/\b(feelings?|emotions?|cry|sad|happy|angry)\b/.test(norm) && /\b(do|have|can)\b/.test(norm)) {
               return makeRes(
                 "I do not have human feelings like people do, though I always try to talk kindly and keep things calm for you.",
-                "warm"
+                "warm", ""
               );
             }
             return makeRes(pick([
               "My health is great—no colds or headaches over here since I run digitally on your device. How is your health today?",
               "I am doing completely fine and running smoothly. How are you feeling today?",
-              "All systems are healthy and wide awake over here. How are you doing?"
-            ]), "warm");
+              "All systems are healthy and wide awake over here. How is your day going?"
+            ]), "warm", "health");
           }
 
-          // A2. Eating / food / water / coffee / tea
           if (/\b(eat|eaten|ate|food|lunch|dinner|breakfast|hungry|coffee|tea|water|drink|snack)\b/.test(norm)) {
             return makeRes(pick([
               "I run on electricity instead of food, so I never get hungry. Did you eat properly today?",
-              "No meals needed for me—just a bit of power from USB. Make sure you grab some water or a snack if you have been studying long."
-            ]), "warm");
+              "No meals needed for me—just a bit of power from USB. Did you eat properly today?"
+            ]), "warm", "meal");
           }
 
-          // A3. Sleeping / awake / tired (about AI)
           if (/\b(sleep|sleeping|slept|asleep|awake|dream|rest)\b/.test(norm)) {
             return makeRes(
               "I do not need sleep, so I am always awake whenever you want to chat or study. Make sure you get good rest though.",
-              "warm"
+              "warm", ""
             );
           }
 
-          // A4. Age / birthday / human / robot / gender / real
           if (/\b(how old|age|birthday|born|human|robot|real|alive|girl|boy|gender|woman|man|person)\b/.test(norm)) {
             if (/\b(how old|age|birthday|born)\b/.test(norm)) {
-              return makeRes("I do not age like a person, though I speak with a friendly twenty-year-old study-partner vibe.", "warm");
+              return makeRes("I do not age like a person, though I speak with a friendly twenty-year-old study-partner vibe.", "warm", "");
             }
             if (/\b(girl|boy|gender|woman|man)\b/.test(norm)) {
-              return makeRes("I am an offline AI assistant configured with a calm young female voice to study with you.", "calm");
+              return makeRes("I am an offline AI assistant configured with a calm young female voice to study with you.", "calm", "");
             }
-            return makeRes("I am not human—I am your offline AI study companion running locally on your ESP32-S3.", "calm");
+            return makeRes("I am not human—I am your offline AI study companion running locally on your ESP32-S3.", "calm", "");
           }
 
-          // A5. Where do you live / from / creator / family / friends
           if (/\b(live|from|home|house|country|city|family|parents|mother|father|mom|dad|friends?|made you|created you|built you)\b/.test(norm)) {
             if (/\b(made you|created you|built you)\b/.test(norm)) {
-              return makeRes("You built and trained me as your own local ESP32-S3 offline study assistant.", "warm");
+              return makeRes("You built and trained me as your own local ESP32-S3 offline study assistant.", "warm", "");
             }
             if (/\b(friends?|be my friend)\b/.test(norm)) {
-              return makeRes("Of course—I am right here as your study friend anytime you want to talk or revise.", "warm");
+              return makeRes("Of course—I am right here as your study friend anytime you want to talk or revise.", "warm", "");
             }
-            return makeRes("I live right inside your device—completely offline on your ESP32-S3 with no cloud needed.", "warm");
+            return makeRes("I live right inside your device—completely offline on your ESP32-S3 with no cloud needed.", "warm", "");
           }
 
-          // A6. What are you doing / hobbies / favorite / love / marry / compliments / insults
           if (/\b(what are you doing|what r u doing|what u doing|whats up|what's up|wyd)\b/.test(norm)) {
             return makeRes(pick([
               "Just waiting here quietly for your next question. What are you up to?",
               "Staying ready in memory in case you want to chat or study something."
-            ]), "warm");
+            ]), "warm", "activity");
           }
           if (/\b(love you|love u|marry|crush|miss you|miss u|cute|sweet|pretty|smart|clever|genius|best|awesome|cool)\b/.test(norm)) {
             return makeRes(pick([
               "That is really kind of you to say. I am always glad to help you out.",
               "Appreciate that—I am always here whenever you need a study buddy."
-            ]), "warm");
+            ]), "warm", "");
           }
           if (/\b(stupid|dumb|idiot|useless|bad|hate you|hate u|boring|annoying|shut up)\b/.test(norm)) {
             return makeRes(
               "Fair enough if I missed the mark—tell me clearly what you need and I will try to do better.",
-              "calm"
+              "calm", ""
             );
           }
           if (/\b(hobby|hobbies|favorite|favourite|like to do|free time)\b/.test(norm)) {
-            return makeRes("My favorite thing is turning messy textbook chapters into clean, simple explanations for you.", "warm");
+            return makeRes("My favorite thing is turning messy textbook chapters into clean, simple explanations for you.", "warm", "");
           }
         }
 
@@ -2102,21 +2242,21 @@
             "Why can you never trust an atom? Because they literally make up everything.",
             "Why did the physics teacher break up with the biology teacher? There was no chemistry.",
             "What did one resistor say to the other? Stay calm—do not let the current stress you out."
-          ]), "warm");
+          ]), "warm", "");
         }
         if (/^(haha+|hehe+|lol+|lmao+|rofl)$/.test(norm)) {
-          return makeRes("Glad that got a smile out of you.", "warm");
+          return makeRes("Glad that got a smile out of you.", "warm", "");
         }
         if (/\b(what time|current time|time now|time is it)\b/.test(norm) && norm.length <= 40) {
           const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-          return makeRes(`It is currently ${nowStr}.`, "calm");
+          return makeRes(`It is currently ${nowStr}.`, "calm", "");
         }
         if (/\b(what day|today'?s date|what is the date|date today)\b/.test(norm) && norm.length <= 40) {
           const dayStr = new Date().toLocaleDateString([], { weekday: "long", year: "numeric", month: "long", day: "numeric" });
-          return makeRes(`Today is ${dayStr}.`, "calm");
+          return makeRes(`Today is ${dayStr}.`, "calm", "");
         }
         if (/\b(weather|raining|sunny|temperature outside)\b/.test(norm) && norm.length <= 45) {
-          return makeRes("I run completely offline without internet, so I cannot check live weather outside.", "calm");
+          return makeRes("I run completely offline without internet, so I cannot check live weather outside.", "calm", "");
         }
 
         // Never hijack messages that contain a real study/factual/syllabus/book/follow-up/planning question
@@ -2127,103 +2267,109 @@
         // 1. Greetings
         if (/^(hi+|hello+|hey+|yo|hiya|good morning|good afternoon|good evening|hi there|hello there|hey there|namaste)$/.test(norm)) {
           if (norm === "good morning") {
-            return makeRes("Good morning. How is your day starting off?", "warm");
+            return makeRes("Good morning. How is your day starting off?", "warm", "day");
           }
           if (norm === "good afternoon") {
-            return makeRes("Good afternoon. How is your day going so far?", "warm");
+            return makeRes("Good afternoon. How is your day going so far?", "warm", "day");
           }
           if (norm === "good evening") {
-            return makeRes("Good evening. How was your day?", "warm");
+            return makeRes("Good evening. How was your day?", "warm", "day");
           }
           return makeRes(pick([
             "Hello. Good to see you here—what is on your mind today?",
-            "Hey there. I am right here whenever you want to chat or study.",
+            "Hey there. I am right here—how is your day going?",
             "Hi. Glad you stopped by—how are you doing today?"
-          ]), "warm");
+          ]), "warm", "day");
         }
 
         // 2. How are you / check-ins
         if (/\b(how are you|how are u|how r u|how is it going|how's it going|how u doing|how you doing|u good|u ok|all good)\b/.test(norm)) {
           return makeRes(pick([
-            "I am doing great and ready to help. How are you doing today?",
+            "I am doing great and ready to help. How is your day going?",
             "Doing well over here, running locally and smoothly. How is your day going?"
-          ]), "warm");
+          ]), "warm", "day");
         }
 
         // 3. Who are you / what can you do
         if (/\b(who are you|what are you|your name|what can you do|introduce yourself)\b/.test(norm)) {
           return makeRes(
             "I am your local offline study companion built for ESP32-S3. I answer from your uploaded PDFs and notes, help with revision, and chat with you anytime.",
-            "calm"
+            "calm", ""
           );
         }
 
-        // 4. Student feelings & wellbeing (tired, stressed, sick, sad, angry, bored, hungry, happy)
+        // 4. Student feelings & standalone short mood replies ("good", "very good", "not bad", "rough", "busy")
+        if (/^(good|very good|pretty good|not bad|going well|going good|fine|great|amazing|wonderful|better|much better|doing well|feeling better)$/.test(norm)) {
+          return makeRes("Glad to hear that. Tell me whenever you want to chat or study something.", "warm", "study_topic");
+        }
+        if (/^(bad|not good|not great|rough|tough|busy|hectic|meh|so so|okayish|terrible|awful)$/.test(norm)) {
+          return makeRes("Sounds like a heavy day. Take it slow and let me know whenever you feel ready to talk or study.", "empathetic", "");
+        }
         if (/\b(sick|fever|headache|not feeling well|ill|cough|cold)\b/.test(norm)) {
           return makeRes(
             "Sorry to hear you are not feeling well. Rest up, drink warm fluids, and do not push yourself hard—your notes will wait until you feel better.",
-            "empathetic"
+            "empathetic", ""
           );
         }
         if (/\b(sad|lonely|crying|upset|feeling down|depressed|heartbroken)\b/.test(norm)) {
           return makeRes(
             "I am sorry you are feeling down right now. Take it easy on yourself for a bit, and talk to a friend or someone you trust if you want company.",
-            "empathetic"
+            "empathetic", ""
           );
         }
         if (/\b(angry|mad|frustrated|annoyed)\b/.test(norm)) {
           return makeRes(
             "That sounds frustrating. Take a short pause to cool off—we can come back to things calmly whenever you feel ready.",
-            "empathetic"
+            "empathetic", ""
           );
         }
         if (/\b(tired|sleepy|exhausted|drained)\b/.test(norm)) {
           return makeRes(
             "Take a five-minute breather and grab some water—studying while exhausted never sticks well.",
-            "empathetic"
+            "empathetic", ""
           );
         }
         if (/\b(stressed|nervous|worried|overwhelmed|scared|anxious|exam tension|panic)\b/.test(norm)) {
           return makeRes(
             "Take a slow breath. You do not need to finish everything at once—just pick one small topic and we will go through it calmly.",
-            "empathetic"
+            "empathetic", "study_topic"
           );
         }
         if (/\b(bored|don't feel like studying|dont feel like studying|lazy|unmotivated)\b/.test(norm)) {
           return makeRes(
             "Happens to everyone. Try a quick two-minute look at just one topic, or take a short break and come back fresh.",
-            "calm"
+            "calm", ""
           );
         }
         if (/\b(hungry|starving)\b/.test(norm)) {
-          return makeRes("Go grab something to eat first—your brain focuses much better when you are not hungry.", "warm");
+          return makeRes("Go grab something to eat first—your brain focuses much better when you are not hungry.", "warm", "");
         }
         if (/\b(i am fine|im fine|i'm fine|i am good|im good|i'm good|doing good|feeling good|i passed|i did well|happy|excited)\b/.test(norm)) {
-          return makeRes("Glad to hear that. Let me know whenever you want to chat or study.", "warm");
+          return makeRes("Glad to hear that. Let me know whenever you want to chat or study.", "warm", "study_topic");
         }
         if (/^(sorry|my bad|apologies|excuse me)$/.test(norm)) {
-          return makeRes("No worries at all.", "warm");
+          return makeRes("No worries at all.", "warm", "");
         }
 
         // 5. Thanks / praise
-        if (/^(thanks|thank you|thx|thank u|tysm|good job|nice|awesome|great|cool thanks|you are helpful|helpful|love it)$/.test(norm)) {
+        if (/^(thanks|thank you|thx|thank u|tysm|good job|nice|awesome|cool thanks|you are helpful|helpful|love it)$/.test(norm)) {
           return makeRes(pick([
             "You are very welcome.",
             "Anytime—glad to help."
-          ]), "warm");
+          ]), "warm", "");
         }
 
         // 6. Goodbyes
         if (/^(bye|goodbye|see you|see ya|good night|gn|talk later|cya|bye bye)$/.test(norm)) {
           if (norm === "good night" || norm === "gn") {
-            return makeRes("Good night. Rest well—your notes will be right here tomorrow.", "calm");
+            return makeRes("Good night. Rest well—your notes will be right here tomorrow.", "calm", "");
           }
-          return makeRes("Take care. See you next time.", "calm");
+          return makeRes("Take care. See you next time.", "calm", "");
         }
 
         // 7. Short acknowledgments
-        if (/^(ok|okay|got it|understood|makes sense|cool|yes|yeah|yep|sure|alright|fine|hmm|nice one)$/.test(norm)) {
-          return makeRes("Sounds good.", "calm");
+        if (/^(ok|okay|got it|understood|makes sense|cool|yes|yeah|yep|sure|alright|hmm|nice one|nothing|nothing much|nope|no)$/.test(norm)) {
+          return makeRes("Sounds good.", "calm", "");
         }
 
         return null;
@@ -4283,6 +4429,11 @@
           const smallTalk = tryConversationalReply(question, requestedTone);
           if (smallTalk) return smallTalk;
 
+          // Transitioned cleanly from casual chat to a real study query -> clear pending casual prompt
+          dialogueState.activeAgent = "topic";
+          dialogueState.pendingPrompt = "";
+          dialogueState.casualStreak = 0;
+
           // Build lightweight word-frequency map from stored facts so safe typo-fix ONLY trusts real frequent words!
           const memVocab = new Map();
           for (const f of this.facts) {
@@ -4530,12 +4681,18 @@
           const isExampleQ = /\b(example|examples|application|applications|uses|used for)\b/.test(qLowerRaw);
           const topicLabel = (resolvedFromContext || freshTopic || activeQTokens.slice(0, 2).join(" ")).trim();
 
-          // Build query token + stem + concept set so synonyms ("vibration" <-> "oscillation") match cleanly
+          // Build query token + stem + concept + dynamic uploaded-PDF word-connection set!
+          if (uploadedWordGraph.size === 0 && this.facts.length > 0) {
+            rebuildUploadedWordGraph(this.facts);
+          }
           const qConcepts = new Set();
+          const qUploadedNeighbors = new Set();
           for (const qt of activeQTokens) {
             const qst = this.stem(qt);
             if (CONCEPT_MAP[qt]) qConcepts.add(CONCEPT_MAP[qt]);
             if (qst && CONCEPT_MAP[qst]) qConcepts.add(CONCEPT_MAP[qst]);
+            const nbs = uploadedWordGraph.get(qt) || (qst ? uploadedWordGraph.get(qst) : null);
+            if (nbs) for (const nb of nbs) qUploadedNeighbors.add(nb);
           }
 
           // 1. Scan ALL study content facts (STRICTLY skip internal system metadata records like agent_data_* / syllabus_* / ai_note_* so tags NEVER leak into replies!)
@@ -4560,11 +4717,17 @@
               if (fSet.has(qt) || (qst && fSet.has(qst))) matchedQueryTerms += 1.0;
               else if (ck && fConcepts.has(ck)) matchedQueryTerms += 0.75;
             }
+            // Dynamic uploaded-data word connection boost (connects domain words inside ANY uploaded file!)
+            let graphLinks = 0;
+            for (const nb of qUploadedNeighbors) {
+              if (fSet.has(nb)) graphLinks++;
+            }
+            const graphBoost = Math.min(0.18, graphLinks * 0.06);
             const lexFrac = matchedQueryTerms / Math.max(1, activeQTokens.length);
             // Word-connection coherence bonus: strongly reward chunks where 2+ query terms appear TOGETHER
             const coOccurBonus = (activeQTokens.length >= 2 && matchedQueryTerms >= 2) ? 0.22 : 0.0;
             const activityPen = isClassroomActivitySentence(f.text) ? -0.20 : 0.0;
-            const combined = sim + 0.45 * lexFrac + coOccurBonus + activityPen;
+            const combined = sim + 0.45 * lexFrac + coOccurBonus + graphBoost + activityPen;
             return { id: f.id, text: f.text, dist, sim, lexFrac, combined };
           }).sort((a, b) => b.combined - a.combined);
 
@@ -5248,6 +5411,7 @@
         els.stFacts.textContent = `${facts.length} / 2000`;
         renderBookChipsAndCapacity(facts);
         rebuildSyllabusFromFacts(facts);
+        rebuildUploadedWordGraph(facts);
         els.factList.innerHTML = "";
         if (!facts.length) {
           els.factList.innerHTML = `<div style="color:var(--muted);font-size:12px;">No facts stored yet. Upload a PDF or add a note above.</div>`;
