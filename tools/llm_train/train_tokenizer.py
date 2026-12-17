@@ -26,17 +26,24 @@ SPECIAL_TOKENS = [
 ]
 
 
-def iter_texts(jsonl_paths):
+def iter_texts(jsonl_paths, extra_txt=None):
     for path in jsonl_paths:
         with Path(path).open("r", encoding="utf-8") as f:
             for line in f:
                 row = json.loads(line)
                 yield row["prompt"] + row["answer"]
+    if extra_txt and Path(extra_txt).exists():
+        with Path(extra_txt).open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    yield line
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train a 4,096-vocab BPE tokenizer.")
     parser.add_argument("--data", nargs="+", default=["data/train.jsonl"])
+    parser.add_argument("--extra_txt", type=Path, default=None, help="Optional extra English text corpus")
     parser.add_argument("--vocab_size", type=int, default=4096)
     parser.add_argument("--out", type=Path, default=Path("data/tokenizer.json"))
     args = parser.parse_args()
@@ -53,7 +60,7 @@ def main() -> None:
         show_progress=True,
     )
 
-    tokenizer.train_from_iterator(iter_texts(args.data), trainer=trainer)
+    tokenizer.train_from_iterator(iter_texts(args.data, args.extra_txt), trainer=trainer)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     tokenizer.save(str(args.out))
 

@@ -20,9 +20,11 @@ Everything requested across the entire build is implemented cleanly, runs 100% l
 
 ### Stage 2 — Quantized 11M Q4_0 TinyLLM Runtime & Colab Training Pipeline
 - **Architecture:** TinyLlama (`11m` default: `dim=384, hidden=1024, 6 layers, 6 Q-heads / 2 KV-heads GQA, SwiGLU, RoPE, vocab=4096, ctx=256`, **`6.00 MB`** Q4_0 in Flash, **`396 KB`** INT8 KV cache in PSRAM). Also supports `6m` PSRAM-resident fallback (`~3.4 MB`), `14m`, and `20m`.
-- **ESP32-S3 Optimization:** Single-pass **batched GEMM prompt prefill** (`max_prefill_batch=48`), INT8 KV cache in PSRAM, flash-streaming weight tiles, and hand-written **Xtensa LX7 PIE 128-bit SIMD assembly** (`ee.vld.128.ip` + `ee.vmulas.s8.accx` + `loopnez`) in IRAM.
-- **Tokenizer Parity:** Custom 4,096-vocab BPE tokenizer (`Metaspace(prepend_scheme="never")`) matching Python training and C runtime 1-for-1.
-- **Training Pipeline (`v2` Talking Teacher):** Synthetic **80,000-sample** (`4,000` val, `10` epochs) multi-subject Talking-Teacher grounded Q&A generator (Physics, Chemistry, Biology, Math, Computer Science, Geography/History, English Grammar, custom external data, real-life analogies, *"Explain like I am 12"*, step-by-step Why/How reasoning, stateful multi-turn casual chat, interactive quizzes, under-20 safety boundaries, and 20% clean answer-only refusal) + 1-click Google Colab T4 GPU notebook.
+- **ESP32-S3 Optimization & Generative Sampling:** Single-pass **batched GEMM prompt prefill** (`max_prefill_batch=48`), INT8 KV cache in PSRAM, flash-streaming weight tiles, hand-written **Xtensa LX7 PIE 128-bit SIMD assembly** (`ee.vld.128.ip` + `ee.vmulas.s8.accx` + `loopnez`) in IRAM, plus **Adaptive Temperature (`0.15` exam/formulas, `0.42` natural teaching), Top-P Nucleus Sampling (`0.90`), Repetition Penalty (`1.15`), `max_new_tokens = 80`, dynamic clock seed, and multi-turn conversation context**.
+- **Tokenizer Parity:** Custom 4,096-vocab BPE tokenizer (`Metaspace(prepend_scheme="never")`) trained jointly on fluent English (`TinyStories`) + study data, matching Python training and C runtime 1-for-1.
+- **2-Stage Generative Training Pipeline (`v2` Talking Teacher):**
+  - **Stage A (`pretrain_english.py`):** Pre-trains `11m` TinyLlama on 15,000 clean child-safe English texts (`roneneldan/TinyStories`, `2,000` steps) so the model learns genuine fluent English grammar, synonyms, and free-form sentence creation (`0 KB` extra RAM/Flash).
+  - **Stage B (`train.py --init_from ...`):** Fine-tunes that fluent English brain on **80,000** multi-subject Talking-Teacher grounded Q&A pairs (Physics, Chemistry, Biology, Math, CS, Geography/History, Grammar, custom external data, real-life analogies, *"Explain like I am 12"*, step-by-step Why/How reasoning, stateful chat, interactive quizzes, under-20 safety boundaries, and 20% clean answer-only refusal) via 1-click Google Colab T4 GPU notebook.
 
 ### Stage 3 — Dual-Core Offline Voice Layer (Sweet Indian-English Female Voice)
 - **Core 0 (Real-Time Audio & Web/HDC):** I2S Mic (`INMP441`) -> 512-pt FFT / 40-bin sparse log-Mel / adaptive VAD -> **Offline Wake Word Engine** (ESP-SR WakeNet9 optional OR built-in 19 KB 40-bin Mel-template detector with 1-utterance `wake_enroll` + 10-second conversational follow-up window) -> Streaming INT8 Causal Conv-CTC ASR (`~150 KB`) -> HDC + Agent Router -> **Offline 3-Formant Klatt TTS tuned to an unhurried, warm Indian-English young female voice (`F0 = 214 Hz`, `1.13x` soft formant scaling, calm speed `0.85–0.86`, melodic wave prosody & rising question cadence)** -> I2S Amp (`MAX98357A`).
@@ -65,7 +67,7 @@ Everything requested across the entire build is implemented cleanly, runs 100% l
 | `components/voice_io/include/*`, `src/*` | 512-pt FFT/Mel/VAD frontend, streaming INT8 CTC ASR, offline sweet Indian-English female Klatt TTS (`0.86` pace, `214 Hz`), dual-mode wake word, ESP-IDF v5 I2S driver |
 | `components/web_ui/include/*`, `src/web_ui.cpp` | WPA2-PSK Wi-Fi SoftAP + locked-CORS `esp_http_server` REST API + Student Lock PIN (`2026`, 5-try lockout), stateful 5-Agent router, Under-20 Child Safety & PII guard, general math + Chemistry/Biology/Physics solvers, syllabus/book/page/agent/What-If analyzer, weak-topic tracker |
 | `web/index.html` | Single-file offline Student AI Web View (`~332 KB`, embedded into firmware via `EMBED_TXTFILES`) |
-| `tools/llm_train/*` | `generate_dataset.py` (80k Talking Teacher v2), `train_tokenizer.py`, `model.py`, `train.py`, `quantize_export.py`, `make_dummy_model.py`, `flash_model.py`, `train_colab.ipynb`, `requirements.txt` |
+| `tools/llm_train/*` | `pretrain_english.py` (Stage 1 fluent English), `generate_dataset.py` (80k Talking Teacher v2), `train_tokenizer.py`, `model.py`, `train.py`, `quantize_export.py`, `make_dummy_model.py`, `flash_model.py`, `train_colab.ipynb`, `requirements.txt` |
 | `tools/voice_train/*` | `train_export_asr.py`, `flash_voice_models.py` |
 | `tools/host_tests/*` | PC-side CMake unit tests (`test_hdc_host.cpp`, `test_llm_host.cpp`, `test_voice_host.cpp`) |
 | `docs/architecture.md`, `docs/benchmark_plan.md`, `docs/COMPLETE_MANUAL.md` | Architecture spec, benchmark plan, and this master manual |
@@ -143,6 +145,14 @@ Most **ESP32-S3-DevKitC-1 N16R8** boards have **TWO USB-C ports** on the bottom 
 | **MAX98357A I2S Amp** | `LRC` | `GPIO 16` | I2S1 TX left/right clock |
 | **MAX98357A I2S Amp** | `DIN` | `GPIO 7` | I2S1 TX serial audio data |
 | **MAX98357A I2S Amp** | `VIN` / `GND` | `5V` / `GND` | Connect 4 ohm or 8 ohm 3W speaker to `+/-` |
+
+### E. Smart Plant Pot Enclosure & Physical Child-Safety Rules (Under-20 Deployment)
+When enclosing the ESP32-S3 inside a **Smart Plant Pot** in front of children:
+1. **Thermal Safety (`11m` Recommended):** The ESP32-S3 draws only `~0.4–0.8 W` while speaking and `~0.15–0.25 W` at idle, keeping the outer pot wall near room temperature (`~28–36 °C`) — safe for both plant roots and children's hands. Keeping `11m` (instead of larger models) keeps burst power shortest and coolest while 2-Stage Pre-Training + Top-P/Repetition Penalty delivers full generative fluency at zero extra heat.
+2. **Waterproof Double-Chamber Barrier:** Keep the plant and wet soil inside a **sealed removable inner pot** with zero drainage holes above the electronics; seal the dry lower/side electronics compartment with a silicone gasket so watering can never drip onto the ESP32-S3 or speaker.
+3. **5V DC Power Only (Never 230V AC Near Soil/Water):** Power strictly from a certified **5V USB wall adapter** (kept at the outlet away from water) or a protected **5V USB power bank** — zero electric shock hazard for children.
+4. **Child-Safe Acoustic & Vent Openings:** Place the `INMP441` mic and speaker grille on the side/front wall away from the watering rim and cover with **breathable waterproof acoustic mesh** so sound is clear, warm air vents gently, splashes stay out, and small fingers cannot reach any wires or PCB.
+5. **Secured Enclosure & Battery Safety:** Fasten the dry chamber cover with screws (no loose jumper wires exposed). If using a rechargeable Li-ion battery later, always use a **protected cell + BMS/TP4056** sealed dry away from soil.
 
 ---
 

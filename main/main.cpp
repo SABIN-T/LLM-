@@ -342,8 +342,25 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
     }
 
     static LlmJob job;
-    tiny_llm_build_rag_prompt(fact_ptrs, n_facts, resolved_q.c_str(), job.prompt, sizeof(job.prompt));
+    /* Include recent conversation context alongside top HDC facts for coherent multi-turn generation */
+    std::string prompt_q = resolved_q;
+    if (!g_followup.last_topic().empty() &&
+        webui::to_lower_copy(prompt_q).find(g_followup.last_topic()) == std::string::npos) {
+        prompt_q += " (Recent topic: " + g_followup.last_topic() + ")";
+    }
+    tiny_llm_build_rag_prompt(fact_ptrs, n_facts, prompt_q.c_str(), job.prompt, sizeof(job.prompt));
     job.params        = tiny_llm_default_gen_params();
+    /* Adaptive sampling: strict low temp (0.15) for formulas/focused exam queries, warm generative (0.42) for teaching */
+    if (tone.tone == webui::BehaviorTone::Focused) {
+        job.params.temperature = 0.15f;
+        job.params.top_p       = 0.85f;
+    } else {
+        job.params.temperature = 0.42f;
+        job.params.top_p       = 0.90f;
+    }
+    job.params.repetition_penalty = 1.15f;
+    job.params.max_new_tokens     = 80;
+    job.params.seed               = static_cast<uint32_t>(esp_timer_get_time() & 0xFFFFFFFFU) | 1U;
     job.stream_to_tts = speak_reply && (g_tts != nullptr);
     job.done_sem      = xSemaphoreCreateBinary();
     job.token_queue   = job.stream_to_tts ? xQueueCreate(16, sizeof(TokenMsg)) : nullptr;

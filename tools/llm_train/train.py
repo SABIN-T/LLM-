@@ -125,10 +125,12 @@ def main() -> None:
     cfg.vocab_size = tokenizer.get_vocab_size()
     model = TinyLlama(cfg).to(device)
 
-    if args.init_from is not None:
+    if args.init_from is not None and args.init_from.exists():
         ckpt = torch.load(args.init_from, map_location=device)
         model.load_state_dict(ckpt["model_state_dict"])
-        print(f"Loaded initial weights from {args.init_from}")
+        print(f"Loaded Stage 1 pretrained weights from {args.init_from}")
+    elif args.init_from is not None:
+        print(f"Notice: {args.init_from} not found; training from scratch.")
 
     n_params = model.num_parameters()
     est_q4_mb = (n_params * 18.0 / 32.0) / (1024.0 * 1024.0)

@@ -405,8 +405,25 @@ static uint32_t xorshift32(uint32_t* state) {
     return x;
 }
 
+static void apply_repetition_penalty(float* logits, uint32_t vocab_size,
+                                     const int32_t* recent_ids, size_t n_recent,
+                                     float rep_pen) {
+    if (rep_pen <= 1.001f || !recent_ids || n_recent == 0) return;
+    for (size_t i = 0; i < n_recent; ++i) {
+        const int32_t tid = recent_ids[i];
+        if (tid >= 0 && (uint32_t)tid < vocab_size) {
+            if (logits[tid] > 0.0f) logits[tid] /= rep_pen;
+            else                    logits[tid] *= rep_pen;
+        }
+    }
+}
+
 static int32_t sample_logits(float* logits, uint32_t vocab_size, float temperature,
-                             uint32_t top_k, uint32_t* rng_state) {
+                             uint32_t top_k, float top_p, float rep_pen,
+                             const int32_t* recent_ids, size_t n_recent,
+                             uint32_t* rng_state) {
+    apply_repetition_penalty(logits, vocab_size, recent_ids, n_recent, rep_pen);
+
     if (temperature <= 1e-5f || top_k <= 1U) {
         int32_t best_id = 0;
         float best_val = logits[0];
@@ -447,13 +464,28 @@ static int32_t sample_logits(float* logits, uint32_t vocab_size, float temperatu
     }
     tiny_llm_softmax(top_vals, (int)count);
 
-    const float r = (float)(xorshift32(rng_state) & 0x00FFFFFFU) / 16777216.0f;
+    /* Nucleus (Top-P) cutoff for coherent, non-garbled generative phrasing */
+    uint32_t cutoff = count;
+    float kept_prob = 1.0f;
+    if (top_p > 0.05f && top_p < 0.999f) {
+        float acc = 0.0f;
+        for (uint32_t i = 0; i < count; ++i) {
+            acc += top_vals[i];
+            if (acc >= top_p) {
+                cutoff    = i + 1U;
+                kept_prob = acc;
+                break;
+            }
+        }
+    }
+
+    const float r = ((float)(xorshift32(rng_state) & 0x00FFFFFFU) / 16777216.0f) * kept_prob;
     float cdf = 0.0f;
-    for (uint32_t i = 0; i < count; ++i) {
+    for (uint32_t i = 0; i < cutoff; ++i) {
         cdf += top_vals[i];
         if (r <= cdf) return top_ids[i];
     }
-    return top_ids[count - 1];
+    return top_ids[cutoff - 1];
 }
 
 /* ---------- Public API ---------- */
@@ -470,10 +502,12 @@ TinyLlmConfig tiny_llm_default_config(void) {
 
 TinyLlmGenParams tiny_llm_default_gen_params(void) {
     TinyLlmGenParams p;
-    p.max_new_tokens      = 48;
-    p.temperature         = 0.0f;
-    p.top_k               = 20;
-    p.seed                = 1337U;
+    p.max_new_tokens      = 80;
+    p.temperature         = 0.42f;
+    p.top_k               = 32;
+    p.top_p               = 0.90f;
+    p.repetition_penalty  = 1.15f;
+    p.seed                = 0U;   /* Dynamic timer seed for fresh, non-repetitive answers */
     p.use_batched_prefill = true;
     return p;
 }
@@ -813,12 +847,18 @@ bool tiny_llm_generate(TinyLlmHandle* h,
 
     const int32_t eos_id = (int32_t)tiny_tokenizer_special_id(h->tok, TLLM_SPEC_EOS);
     uint32_t rng_state = params.seed;
+    if (rng_state == 0U) {
+        rng_state = ((uint32_t)(t_prefill_end * 1000.0) ^ 0x9E3779B9U) | 1U;
+    }
     uint32_t pos = (uint32_t)n_prompt;
     uint32_t generated = 0;
     size_t out_pos = 0;
+    int32_t recent_ids[96];
+    size_t  n_recent = 0;
 
     int32_t next_id = sample_logits(h->logits, h->hdr.vocab_size,
-                                    params.temperature, params.top_k, &rng_state);
+                                    params.temperature, params.top_k, params.top_p,
+                                    params.repetition_penalty, recent_ids, n_recent, &rng_state);
     const double t_first_tok = now_ms();
 
     while (generated < params.max_new_tokens && pos < max_seq) {
@@ -826,6 +866,9 @@ bool tiny_llm_generate(TinyLlmHandle* h,
             break;
         }
         ++generated;
+        if (n_recent < 96U) {
+            recent_ids[n_recent++] = next_id;
+        }
         const char* piece = tiny_llm_decode_token(h, next_id);
 
         if (out_text && out_cap > 0 && piece[0] != '\0') {
@@ -849,7 +892,8 @@ bool tiny_llm_generate(TinyLlmHandle* h,
         }
         ++pos;
         next_id = sample_logits(h->logits, h->hdr.vocab_size,
-                                params.temperature, params.top_k, &rng_state);
+                                params.temperature, params.top_k, params.top_p,
+                                params.repetition_penalty, recent_ids, n_recent, &rng_state);
     }
 
     const double t_end = now_ms();

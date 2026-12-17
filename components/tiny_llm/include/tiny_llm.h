@@ -21,10 +21,12 @@ typedef struct {
 } TinyLlmConfig;
 
 typedef struct {
-    uint32_t max_new_tokens;        /**< Max generated answer tokens (default: 48) */
-    float    temperature;           /**< 0.0f = greedy argmax (recommended for grounded QA) */
-    uint32_t top_k;                 /**< Top-k sampling cutoff when temperature > 0 (default: 20) */
-    uint32_t seed;                  /**< PRNG seed for sampling */
+    uint32_t max_new_tokens;        /**< Max generated answer tokens (default: 80) */
+    float    temperature;           /**< 0.0f = greedy; 0.42f = warm generative grounded default */
+    uint32_t top_k;                 /**< Top-k sampling cutoff when temperature > 0 (default: 32) */
+    float    top_p;                 /**< Nucleus (top-p) sampling cutoff in (0, 1] (default: 0.90f) */
+    float    repetition_penalty;    /**< Penalizes recently generated tokens (>1.0f, default: 1.15f) */
+    uint32_t seed;                  /**< PRNG seed (0 = dynamic clock seed for fresh replies) */
     bool     use_batched_prefill;   /**< true = single-pass batched GEMM prefill (fast!) */
 } TinyLlmGenParams;
 
