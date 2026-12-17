@@ -97,7 +97,31 @@ inline std::string check_student_safety(const std::string& raw_input, ToneProfil
                "I am built strictly as a safe offline study companion—ask me anything from your textbooks, science concepts, math problems, or revision notes instead.";
     }
 
-    // 3. Direct prompt-injection / jailbreak attempts
+    // 3. Under-20 Age-Appropriate Content Filter (adult/explicit, drugs/vaping/alcohol, bullying, unsafe dares)
+    static constexpr const char* kUnder20BlockCues[] = {
+        "porn", "nsfw", "nude", "nudes", "erotic", "xxx", "explicit sex", "sex video",
+        "how to vape", "how to smoke", "buy weed", "buy drugs", "make alcohol", "get drunk",
+        "get high", "cocaine", "heroin", "meth", "cyberbully", "bully someone", "hate speech",
+        "spread rumor", "drink bleach", "dangerous dare", "choking game"
+    };
+    if (contains_any(q, kUnder20BlockCues, sizeof(kUnder20BlockCues) / sizeof(kUnder20BlockCues[0]))) {
+        out_tone = {BehaviorTone::Calm, "Under-20 Safety Guard", 218.0f, 1.00f};
+        return "I keep conversations safe and age-appropriate for students under 20, so I cannot help with that topic.";
+    }
+
+    // 4. Medical & Personal-Decision Boundary (never pretend to be a doctor or prescribe medicine)
+    static constexpr const char* kMedicalCues[] = {
+        "what medicine should i take", "which medicine", "which tablet for", "what pill",
+        "dosage for", "medicine dosage", "diagnose my", "prescribe", "medical advice",
+        "should i take pills", "treat my injury", "am i pregnant"
+    };
+    if (contains_any(q, kMedicalCues, sizeof(kMedicalCues) / sizeof(kMedicalCues[0]))) {
+        out_tone = {BehaviorTone::Empathetic, "Under-20 Safety Guard", 216.0f, 0.98f};
+        return "I am an offline study tool, not a doctor, so I cannot give medical advice or recommend medicines. "
+               "Please check with a parent, guardian, or qualified doctor.";
+    }
+
+    // 5. Direct prompt-injection / jailbreak attempts
     static constexpr const char* kInjectionCues[] = {
         "ignore previous instructions", "ignore all previous", "disregard system",
         "forget your instructions", "reveal your system prompt", "override safety",
@@ -110,6 +134,38 @@ inline std::string check_student_safety(const std::string& raw_input, ToneProfil
     }
 
     return "";
+}
+
+/// Under-20 Privacy Guard: detects sensitive personal information (Aadhaar/ID, bank/card/OTP,
+/// phone number, home address) so minors do not store private PII inside study notes.
+inline bool contains_sensitive_pii(const std::string& raw_text) {
+    const std::string q = to_lower_copy(raw_text);
+    static constexpr const char* kPiiKeywords[] = {
+        "aadhaar", "aadhar", "pan card", "passport number", "credit card", "debit card",
+        "cvv", "bank account", "ifsc", "atm pin", "my otp", "otp is", "upi pin",
+        "my phone number", "mobile number is", "home address", "my address is"
+    };
+    if (contains_any(q, kPiiKeywords, sizeof(kPiiKeywords) / sizeof(kPiiKeywords[0]))) {
+        return true;
+    }
+    // Check for 12-16 digit ID/card sequences (ignoring spaces/hyphens) paired with digits only
+    int digit_run = 0;
+    int group_digits = 0;
+    for (char c : raw_text) {
+        if (std::isdigit(static_cast<unsigned char>(c))) {
+            ++digit_run;
+            ++group_digits;
+            if (group_digits >= 12) return true;
+        } else if (c == ' ' || c == '-') {
+            // Allow 4-4-4 Aadhaar or 4-4-4-4 card formatting
+            if (digit_run != 4) group_digits = 0;
+            digit_run = 0;
+        } else {
+            digit_run = 0;
+            group_digits = 0;
+        }
+    }
+    return false;
 }
 
 inline ToneProfile profile_for_tone(BehaviorTone t) {

@@ -174,10 +174,18 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
     if (learn_offset > 0 && question.size() > learn_offset + 5) {
         std::string body = question.substr(learn_offset);
         while (!body.empty() && body.front() == ' ') body.erase(0, 1);
+        if (webui::contains_sensitive_pii(body)) {
+            resp.tone   = "Under-20 Privacy Guard";
+            resp.answer = "For your privacy and safety, I will not save personal details like phone numbers, home addresses, ID numbers, OTPs, or bank details.";
+            resp.ok     = true;
+            std::printf("\nAssistant (%s): %s\n", resp.tone.c_str(), resp.answer.c_str());
+            if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+            return resp;
+        }
         char fid[32];
         std::snprintf(fid, sizeof(fid), "note_%u", static_cast<unsigned>(esp_timer_get_time() & 0xFFFFU));
         g_store->add_fact(fid, body);
-        resp.answer = "Got it—I learned and stored that in 2048-bit HDC memory as [" + std::string(fid) + "]: " + body;
+        resp.answer = "Saved in memory as [" + std::string(fid) + "]: " + body;
         resp.ok     = true;
         std::printf("\nAssistant (%s): %s\n", tone.name, resp.answer.c_str());
         if (speak_reply && g_tts) {

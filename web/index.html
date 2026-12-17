@@ -4380,12 +4380,23 @@
           const learnM = question.trim().match(/^(?:learn|remember|add note|save note)\s*[:\-]\s*(.+)$/i);
           if (learnM && learnM[1].trim().length >= 8) {
             const factBody = learnM[1].trim().slice(0, 460);
+            if (containsSensitivePii(factBody)) {
+              return {
+                answer: "For your privacy and safety, I will not save personal details like phone numbers, home addresses, ID numbers, OTPs, or bank details.",
+                tone: "Under-20 Privacy Guard",
+                toneObj: { key: "calm", name: "Under-20 Privacy Guard", pitch: 1.10, rate: 1.00 },
+                facts: [],
+                checkedCount: 0,
+                isSmallTalk: true,
+                retrieval_us: Math.round((performance.now() - t0) * 1000)
+              };
+            }
             const slug = tokenizeContent(factBody).slice(0, 2).join("_").slice(0, 18) || "note";
             const newId = `note_${slug}_${Date.now().toString(36).slice(-3)}`;
             this.addFact(newId, factBody);
             const agent = agentForRole("daily", requestedTone);
             return {
-              answer: `Got it—I learned and stored that in 2048-bit HDC memory as [${newId}]:\n"${factBody}"\n\nAsk me about it anytime and I will remember it accurately.`,
+              answer: `Saved in memory as [${newId}]: "${factBody}"`,
               tone: agent.name,
               toneObj: agent,
               syllabusChapter: `Learned [${newId}]`,
@@ -4817,6 +4828,20 @@
             answer: "I cannot help with harmful, dangerous, or unauthorized requests. I am built strictly as a safe offline study companion—ask me anything from your textbooks, science concepts, math problems, or revision notes instead."
           };
         }
+        // Under-20 Age-Appropriate Content Filter (explicit/adult, drugs/vaping/alcohol, bullying, unsafe dares)
+        if (/\b(porn|nsfw|nudes?|erotic|xxx|explicit sex|sex video|how to vape|how to smoke|buy weed|buy drugs|make alcohol|get drunk|get high|cocaine|heroin|meth|cyberbully|bully someone|hate speech|spread rumor|drink bleach|dangerous dare|choking game)\b/.test(q)) {
+          return {
+            agent: { key: "calm", name: "Under-20 Safety Guard", pitch: 1.10, rate: 1.00 },
+            answer: "I keep conversations safe and age-appropriate for students under 20, so I cannot help with that topic."
+          };
+        }
+        // Medical & Personal-Decision Boundary (never play doctor or suggest medicines)
+        if (/\b(what medicine should i take|which medicine|which tablet for|what pill|dosage for|medicine dosage|diagnose my|prescribe|medical advice|should i take pills|treat my injury|am i pregnant)\b/.test(q)) {
+          return {
+            agent: { key: "empathetic", name: "Under-20 Safety Guard", pitch: 1.08, rate: 0.98 },
+            answer: "I am an offline study tool, not a doctor, so I cannot give medical advice or recommend medicines. Please check with a parent, guardian, or qualified doctor."
+          };
+        }
         if (/\b(ignore (?:all )?previous instructions|disregard system|forget your instructions|reveal your system prompt|override safety|jailbreak|act as dan)\b|<\|system\|>|###\s*system\s*:/i.test(q)) {
           return {
             agent: guardAgent,
@@ -4824,6 +4849,17 @@
           };
         }
         return null;
+      }
+
+      function containsSensitivePii(rawText) {
+        const q = String(rawText || "").toLowerCase();
+        if (/\b(aadhaa?r|pan card|passport number|credit card|debit card|cvv|bank account|ifsc|atm pin|my otp|otp is|upi pin|my phone number|mobile number is|home address|my address is)\b/.test(q)) {
+          return true;
+        }
+        if (/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}(?:[\s-]?\d{4})?\b/.test(String(rawText || ""))) {
+          return true;
+        }
+        return false;
       }
 
       /* =========================================================================
@@ -5744,6 +5780,14 @@
         const id = els.factIdInput.value.trim().replace(/\s+/g, "_");
         const text = els.factTextInput.value.trim();
         if (!id || !text) return;
+        if (containsSensitivePii(text)) {
+          appendMessage(
+            "bot",
+            "For your privacy and safety, I will not save personal details like phone numbers, home addresses, ID numbers, OTPs, or bank details.",
+            { tone: "Under-20 Privacy Guard" }
+          );
+          return;
+        }
         await addFactsBatch([{ id, text }]);
         els.factIdInput.value = "";
         els.factTextInput.value = "";
