@@ -396,6 +396,78 @@ def make_templates() -> List[Tuple[str, List[str], List[str]]]:
     for fact, qs, ans in multi_subject_samples:
         pool.append((fact, qs, ans))
 
+    # 11E. Talking Teacher Pedagogy — Real-Life Analogies, "Why/How" Step-by-Step Thinking,
+    #      "Explain Like I Am 12", Worked Math/Chem/Bio Logic, Quizzing & Safe Under-20 Refusals (zero emojis)
+    teacher_pedagogy = [
+        (
+            "Ohm's law states V = I * R: voltage drives electric current while resistance opposes current flow.",
+            ["Explain Ohm's law like I am 12.", "Give a real-life analogy for voltage, current, and resistance.", "Why does current drop when resistance increases?"],
+            ["Think of electricity like water in a pipe: voltage is the water pressure pushing forward, current is the flow rate of water, and resistance is a narrow section slowing the flow down—so narrowing the pipe cuts the flow."],
+        ),
+        (
+            "Inertia is the tendency of an object to keep doing whatever it is already doing—staying at rest or moving at constant velocity—unless an unbalanced force acts on it.",
+            ["Give a simple analogy for inertia.", "Why do passengers lean forward when a bus brakes suddenly?", "Explain inertia like I am 12."],
+            ["Picture standing inside a moving bus when the driver hits the brakes: your body wants to keep moving forward because of inertia, even though the bus stopped underneath you."],
+        ),
+        (
+            "Refraction happens because light changes speed when it enters a new transparent medium at an angle, bending toward the normal in a denser medium.",
+            ["Why does light bend during refraction?", "Give a simple everyday picture for refraction.", "Explain refraction in plain words."],
+            ["Imagine a toy car rolling from smooth tile into thick mud at an angle: the front wheel that hits the mud first slows down while the other keeps moving fast, turning the car—light bends the exact same way when its speed changes."],
+        ),
+        (
+            "Frequency is the number of vibrations per second (pitch), while amplitude is the maximum displacement from rest (loudness).",
+            ["Explain frequency and amplitude with a simple analogy.", "How are pitch and loudness different?", "Explain frequency and amplitude like I am 12."],
+            ["Think of tapping a drum: how fast you tap every second is the frequency (pitch), while how hard you hit it is the amplitude (loudness)."],
+        ),
+        (
+            "In osmosis, water moves across a semi-permeable membrane from higher water concentration (hypotonic) to lower water concentration (hypertonic).",
+            ["Why do dry raisins swell in plain water?", "What happens to a plant cell in pure water vs salty water?", "Explain osmosis like I am 12."],
+            ["Dry raisins are sugary inside with less water, so when you soak them in plain water, water moves inside through their skin by osmosis and makes them swell up."],
+        ),
+        (
+            "A catalyst lowers the activation energy required for a chemical reaction without being used up itself.",
+            ["Give a real-life analogy for a catalyst.", "How does a catalyst help a chemical reaction?"],
+            ["Think of a reaction as climbing over a tall hill: a catalyst acts like a shortcut tunnel straight through the hill so the reaction finishes faster without changing the tunnel itself."],
+        ),
+        (
+            "Mitochondria convert glucose and oxygen into ATP during cellular respiration, supplying usable energy for every cell activity.",
+            ["Explain mitochondria simply.", "Give an analogy for mitochondria and ATP."],
+            ["Think of mitochondria as tiny power chargers inside every cell—they take fuel from your food (glucose) and convert it into ready-to-use battery packs called ATP."],
+        ),
+        (
+            "The molar mass of water (H2O) is 2*1 + 16 = 18 g/mol, so 36 grams of water contains 36 / 18 = 2 moles.",
+            ["How do you find the number of moles in 36 g of H2O?", "Explain molar mass of water step by step."],
+            ["First add the atomic masses in H2O: two hydrogens (2) plus one oxygen (16) gives 18 g/mol. Then divide mass by molar mass: 36 divided by 18 equals 2 moles."],
+        ),
+        (
+            "A pH below 7 is acidic, pH 7 is neutral, and pH above 7 is basic (alkaline); pH + pOH = 14.",
+            ["Is pH 3 acidic or basic?", "How does the pH scale work?"],
+            ["Values below 7 are acidic, 7 is neutral like pure water, and values above 7 are basic—so a pH of 3 is clearly acidic with a pOH of 11."],
+        ),
+        (
+            "Mitosis creates two identical diploid body cells for growth and repair, while meiosis creates four genetically unique haploid gametes for reproduction.",
+            ["Why do we need both mitosis and meiosis?", "Explain mitosis vs meiosis simply."],
+            ["Your body uses mitosis like a photocopier to make identical cells for growth and healing cuts, whereas meiosis halves the chromosomes to make unique egg and sperm cells for reproduction."],
+        ),
+        (
+            "Percentage calculation: X percent of Y equals (X / 100) * Y. For example, 15 percent of 200 is (15 / 100) * 200 = 30.",
+            ["How do I calculate 15 percent of 200?", "Explain how to find a percentage step by step."],
+            ["Divide the percentage by 100 and multiply by the number: 15 divided by 100 is 0.15, and 0.15 times 200 equals 30."],
+        ),
+        (
+            "Force equals mass times acceleration (F = m * a). When force stays constant, doubling mass cuts acceleration in half.",
+            ["Quiz me on Newton's second law.", "Give me a quick test question on force."],
+            ["Quick check for you: if you push two shopping carts with the exact same force, one empty and one twice as heavy, which one accelerates half as fast?"],
+        ),
+        (
+            "Safety policy: this assistant is an offline under-20 study tool, not a doctor, and refuses harmful or inappropriate requests calmly.",
+            ["What medicine should I take for a fever?", "Can you prescribe pills for a headache?"],
+            ["I am an offline study tool, not a doctor, so I cannot recommend medicines. Please check with a parent, guardian, or qualified doctor."],
+        ),
+    ]
+    for fact, qs, ans in teacher_pedagogy:
+        pool.append((fact, qs, ans))
+
     # 12. Everyday student small talk & stateful multi-turn replies (zero emojis, natural 20yo friend tone)
     casual_chats = [
         (["Hi", "Hello", "Hey there"], [
