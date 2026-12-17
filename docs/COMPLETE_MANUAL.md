@@ -184,22 +184,37 @@ Most **ESP32-S3-DevKitC-1 N16R8** boards have **TWO USB-C ports** on the bottom 
    - `c:\Users\REG OFFICE\LLM\tools\voice_train\build\asr_int8.vmod` (`~150 KB`)
 4. Back them up to **GitHub -> Releases (`v1.0.0` / `v2.0.0`)** on `https://github.com/SABIN-T/LLM-`.
 
-### B. One-Time PC Setup (ESP-IDF v5.3+ on Windows)
-1. Install the official **ESP-IDF v5.3+ Windows Offline Installer** from `https://dl.espressif.com/dl/esp-idf/`.
-2. Plug your **ESP32-S3 N16R8** into your PC using a **USB-C data cable** plugged into the board's **`UART` / `COM`** port.
-3. Open **Windows Device Manager -> Ports (COM & LPT)** and note the port number (e.g., `COM5`).
+### B. Setting Up on Any Different PC (or Moving the Project Folder)
+All code, scripts, Web UI, security layers, and docs live on `https://github.com/SABIN-T/LLM-`, and your trained `.tllm` / `.vmod` binaries live in **GitHub -> Releases (`https://github.com/SABIN-T/LLM-/releases`)**. All project paths are relative, so you can build and flash from any Windows PC:
+
+1. **Recommended Folder Path (`C:\LLM` — No Spaces!):**
+   - ESP-IDF / CMake builds most reliably on Windows when the project folder path has **no spaces** (avoid usernames with spaces like `REG OFFICE` if CMake warns).
+   - Clone with Git:
+     ```powershell
+     git clone https://github.com/SABIN-T/LLM-.git C:\LLM
+     ```
+   - *Without Git:* Open `https://github.com/SABIN-T/LLM-` -> click **`Code` -> `Download ZIP`** -> extract into `C:\LLM`.
+   - *(If you move an already-built folder to `Downloads` or `C:\LLM`, run `idf.py fullclean` once after moving so CMake clears old cached paths.)*
+2. **Download Your Trained Binaries:**
+   - Open `https://github.com/SABIN-T/LLM-/releases` -> download **`model_11m_q4.tllm`** and **`asr_int8.vmod`**.
+   - Place them in `C:\LLM\tools\llm_train\build\model_11m_q4.tllm` and `C:\LLM\tools\voice_train\build\asr_int8.vmod` *(or leave them in `Downloads` and pass their `Downloads` path directly to `--model`)*.
+3. **Install ESP-IDF v5.3+ (One-Time Setup on That PC):**
+   - Install the official **ESP-IDF v5.3+ Windows Offline Installer** from `https://dl.espressif.com/dl/esp-idf/`.
+   - Plug your **ESP32-S3 N16R8** into that PC using a **USB-C data cable** plugged into the board's **`UART` / `COM`** port.
+   - Open **Windows Device Manager -> Ports (COM & LPT)** and note the port number (e.g., `COM5`).
+4. **Textbook PDFs Note:** Personal PDFs are intentionally excluded from GitHub (`.gitignore`) — upload any textbook PDF anytime directly through `http://192.168.4.1` after flashing.
 
 ### C. Build & Flash Firmware + Trained Models to ESP32-S3 (ESP-IDF 5.x PowerShell)
-Open **ESP-IDF 5.x PowerShell** from the Start Menu and run (replace `COM5` with your COM port):
+Open **ESP-IDF 5.x PowerShell** from the Start Menu and run (replace `C:\LLM` with your folder path and `COM5` with your COM port):
 ```powershell
-cd "c:\Users\REG OFFICE\LLM"
-git pull origin main
+cd C:\LLM
 idf.py set-target esp32s3
 idf.py -p COM5 build flash
 python tools\llm_train\flash_model.py --port COM5 --model tools\llm_train\build\model_11m_q4.tllm
 python tools\voice_train\flash_voice_models.py --port COM5 --model tools\voice_train\build\asr_int8.vmod
 idf.py -p COM5 monitor
 ```
+*(If your trained files are sitting in `Downloads`, pass `--model "C:\Users\<YourUser>\Downloads\model_11m_q4.tllm"` directly.)*
 - **What each command transfers from PC to ESP32-S3:**
   1. `idf.py -p COM5 build flash` -> compiles all C/C++ components + embeds `web/index.html` and flashes **`factory` (`0x10000`)**. *(Note: Future firmware/security/UI updates ONLY need this single command — your trained `model_11m_q4.tllm` at `0x4F0000` stays untouched!)*
   2. `flash_model.py` -> writes your Colab-trained neural brain **`model_11m_q4.tllm`** directly into **`llm_weights` (`0x4F0000`)**.
