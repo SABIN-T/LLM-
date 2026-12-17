@@ -169,17 +169,17 @@ inline bool contains_sensitive_pii(const std::string& raw_text) {
 }
 
 inline ToneProfile profile_for_tone(BehaviorTone t) {
-    // All specialist mentor agents share ONE unified 20-year-old female voice (214..228 Hz)
+    // All specialist mentor agents share ONE sweet, unhurried Indian-English young female voice
     switch (t) {
         case BehaviorTone::Empathetic:
-            return {BehaviorTone::Empathetic, "Daily Friend (Support)", 214.0f, 0.96f};
+            return {BehaviorTone::Empathetic, "Daily Friend (Support)", 210.0f, 0.80f};
         case BehaviorTone::Warm:
-            return {BehaviorTone::Warm, "Daily Friend", 226.0f, 1.05f};
+            return {BehaviorTone::Warm, "Daily Friend", 218.0f, 0.86f};
         case BehaviorTone::Focused:
-            return {BehaviorTone::Focused, "Quick Revision", 218.0f, 1.10f};
+            return {BehaviorTone::Focused, "Quick Revision", 214.0f, 0.88f};
         case BehaviorTone::Calm:
         default:
-            return {BehaviorTone::Calm, "Topic Mentor", 220.0f, 1.02f};
+            return {BehaviorTone::Calm, "Topic Mentor", 214.0f, 0.85f};
     }
 }
 

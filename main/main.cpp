@@ -170,6 +170,23 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
     /* User transitioned to a real study query -> hand off dialogue state cleanly to the routed study agent */
     g_dialogue_ctx.mark_study_turn(tone.name);
 
+    /* General Arithmetic & Everyday Math Solver (+, -, *, /, ^, %, sqrt — 0 KB PSRAM, < 1 ms) */
+    const std::string math_reply = webui::try_solve_general_math(safe_question);
+    if (!math_reply.empty()) {
+        resp.tone   = "Problem & What-If Agent";
+        resp.answer = math_reply;
+        resp.ok     = true;
+        g_followup.record_turn(question, resp.answer);
+        std::printf("\nAssistant (%s): %s\n", resp.tone.c_str(), resp.answer.c_str());
+        if (speak_reply && g_tts) {
+            voice_i2s_set_mic_muted(true);
+            voice_tts_synthesize(g_tts, resp.answer.c_str(), tts_pcm_to_i2s, nullptr);
+            voice_i2s_set_mic_muted(false);
+        }
+        if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+        return resp;
+    }
+
     /* Instant Chat Learning on ESP32-S3: "Learn: <fact>" or "Remember: <fact>" persists straight to LittleFS! */
     const std::string q_low_chk = webui::to_lower_copy(question);
     size_t learn_offset = 0;
@@ -235,9 +252,12 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
     /* Resolve follow-up pronouns ("What is its unit?") using recent study topic */
     const std::string resolved_q = g_followup.resolve_and_update(question);
 
-    /* Fast on-device 2-Pass Direct Lookup (Page Number, Agent Mesh, AI PDF Notes, Book Meta, Syllabus) */
+    /* Fast on-device 2-Pass Direct Lookup (Chemistry/Biology Logic, Page Number, Agent Mesh, AI PDF Notes, Book Meta, Syllabus) */
     const auto all_facts_snap = g_store->list_facts();
-    std::string direct_study_reply = webui::try_page_location_answer(resolved_q, all_facts_snap);
+    std::string direct_study_reply = webui::try_chem_bio_answer(resolved_q, all_facts_snap);
+    if (direct_study_reply.empty()) {
+        direct_study_reply = webui::try_page_location_answer(resolved_q, all_facts_snap);
+    }
     if (direct_study_reply.empty()) {
         direct_study_reply = webui::try_agent_mesh_answer(resolved_q, all_facts_snap);
     }

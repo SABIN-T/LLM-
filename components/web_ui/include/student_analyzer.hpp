@@ -700,4 +700,246 @@ inline std::string try_page_location_answer(const std::string& raw_question,
     return "I checked all stored study notes and could not find \"" + target + "\" on any page.";
 }
 
+/// Safe recursive-descent BODMAS math evaluator (+, -, *, /, ^, parentheses) for ESP32-S3 (0 KB PSRAM).
+struct SafeMathParser {
+    const char* p = nullptr;
+    bool ok       = true;
+    bool div_zero = false;
+
+    void skip_ws() {
+        while (p && *p && std::isspace(static_cast<unsigned char>(*p))) ++p;
+    }
+
+    double parse_expr() {
+        double v = parse_term();
+        while (ok) {
+            skip_ws();
+            if (*p == '+') { ++p; v += parse_term(); }
+            else if (*p == '-') { ++p; v -= parse_term(); }
+            else break;
+        }
+        return v;
+    }
+
+    double parse_term() {
+        double v = parse_power();
+        while (ok) {
+            skip_ws();
+            if (*p == '*') { ++p; v *= parse_power(); }
+            else if (*p == '/') {
+                ++p;
+                double d = parse_power();
+                if (std::fabs(d) < 1e-12) { ok = false; div_zero = true; return 0.0; }
+                v /= d;
+            } else break;
+        }
+        return v;
+    }
+
+    double parse_power() {
+        double b = parse_unary();
+        skip_ws();
+        if (ok && *p == '^') {
+            ++p;
+            b = std::pow(b, parse_power());
+        }
+        return b;
+    }
+
+    double parse_unary() {
+        skip_ws();
+        if (*p == '+') { ++p; return parse_unary(); }
+        if (*p == '-') { ++p; return -parse_unary(); }
+        return parse_primary();
+    }
+
+    double parse_primary() {
+        skip_ws();
+        if (*p == '(') {
+            ++p;
+            double v = parse_expr();
+            skip_ws();
+            if (*p == ')') ++p;
+            else ok = false;
+            return v;
+        }
+        char* end = nullptr;
+        double v = std::strtod(p, &end);
+        if (end == p) { ok = false; return 0.0; }
+        p = end;
+        return v;
+    }
+};
+
+inline std::string fmt_math_val(double v) {
+    char buf[48];
+    if (std::fabs(v - std::round(v)) < 1e-9) {
+        std::snprintf(buf, sizeof(buf), "%.0f", std::round(v));
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.4g", v);
+    }
+    return std::string(buf);
+}
+
+/// General Arithmetic & Everyday Math Solver for ESP32-S3 (+, -, *, /, ^, %, sqrt, natural language).
+inline std::string try_solve_general_math(const std::string& raw_question) {
+    const std::string low = to_lower_copy(raw_question);
+    // Defer physics-unit & chemistry-unit problems to their dedicated scientific solvers
+    if (low.find("kg") != std::string::npos || low.find("ohm") != std::string::npos ||
+        low.find("volt") != std::string::npos || low.find("ampere") != std::string::npos ||
+        low.find("hertz") != std::string::npos || low.find("oscillation") != std::string::npos ||
+        low.find("m/s") != std::string::npos || low.find("mole") != std::string::npos ||
+        low.find("molar") != std::string::npos) {
+        return "";
+    }
+
+    // Collect numbers in query for verbal math ("add 25 and 37", "subtract 15 from 80", "15% of 240", "square root of 144")
+    std::vector<double> nums;
+    const char* s = low.c_str();
+    while (*s) {
+        if (std::isdigit(static_cast<unsigned char>(*s)) ||
+            (*s == '-' && std::isdigit(static_cast<unsigned char>(s[1])))) {
+            char* end = nullptr;
+            double v = std::strtod(s, &end);
+            if (end != s) { nums.push_back(v); s = end; continue; }
+        }
+        ++s;
+    }
+
+    if ((low.find("percent of") != std::string::npos || low.find("% of") != std::string::npos) && nums.size() >= 2) {
+        const double ans = (nums[0] / 100.0) * nums[1];
+        return fmt_math_val(nums[0]) + "% of " + fmt_math_val(nums[1]) + " is " + fmt_math_val(ans) + ".";
+    }
+    if ((low.find("square root") != std::string::npos || low.find("sqrt") != std::string::npos) && !nums.empty()) {
+        if (nums[0] < 0.0) return "A real square root does not exist for a negative number.";
+        return "The square root of " + fmt_math_val(nums[0]) + " is " + fmt_math_val(std::sqrt(nums[0])) + ".";
+    }
+    if (low.find("subtract") != std::string::npos && low.find("from") != std::string::npos && nums.size() >= 2) {
+        return fmt_math_val(nums[1]) + " - " + fmt_math_val(nums[0]) + " = " + fmt_math_val(nums[1] - nums[0]) + ".";
+    }
+    if (low.find("add ") != std::string::npos && nums.size() >= 2) {
+        return fmt_math_val(nums[0]) + " + " + fmt_math_val(nums[1]) + " = " + fmt_math_val(nums[0] + nums[1]) + ".";
+    }
+    if (low.find("multiply") != std::string::npos && nums.size() >= 2) {
+        return fmt_math_val(nums[0]) + " * " + fmt_math_val(nums[1]) + " = " + fmt_math_val(nums[0] * nums[1]) + ".";
+    }
+    if (low.find("divide") != std::string::npos && nums.size() >= 2) {
+        if (std::fabs(nums[1]) < 1e-12) return "Division by zero is undefined in mathematics.";
+        return fmt_math_val(nums[0]) + " / " + fmt_math_val(nums[1]) + " = " + fmt_math_val(nums[0] / nums[1]) + ".";
+    }
+
+    // Translate verbal operators ("plus", "minus", "times", "divided by") into an arithmetic expression
+    std::string expr = low;
+    auto replace_all = [](std::string& str, const char* from, const char* to) {
+        const size_t flen = std::strlen(from);
+        const size_t tlen = std::strlen(to);
+        size_t pos = str.find(from);
+        while (pos != std::string::npos) {
+            str.replace(pos, flen, to);
+            pos = str.find(from, pos + tlen);
+        }
+    };
+    replace_all(expr, "plus", "+");
+    replace_all(expr, "minus", "-");
+    replace_all(expr, "multiplied by", "*");
+    replace_all(expr, "times", "*");
+    replace_all(expr, "divided by", "/");
+
+    // Extract clean math substring if expression contains at least one operator and two digits
+    std::string clean_expr;
+    bool has_op = false;
+    int digit_cnt = 0;
+    for (char c : expr) {
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '.' || c == '(' || c == ')') {
+            if (std::isdigit(static_cast<unsigned char>(c))) ++digit_cnt;
+            clean_expr.push_back(c);
+        } else if (c == '+' || c == '-' || c == '*' || c == '/' || c == '^') {
+            has_op = true;
+            clean_expr.push_back(c);
+        } else if (c == 'x' && !clean_expr.empty() && std::isdigit(static_cast<unsigned char>(clean_expr.back()))) {
+            has_op = true;
+            clean_expr.push_back('*');
+        }
+    }
+    if (!has_op || digit_cnt < 2) return "";
+
+    SafeMathParser parser{clean_expr.c_str(), true, false};
+    const double res = parser.parse_expr();
+    parser.skip_ws();
+    if (parser.div_zero) return "Division by zero is undefined in mathematics.";
+    if (!parser.ok || *parser.p != '\0' || !std::isfinite(res)) return "";
+    return clean_expr + " = " + fmt_math_val(res) + ".";
+}
+
+/// Chemistry & Biology Logical & Scientific Engine for ESP32-S3 (0 KB PSRAM).
+inline std::string try_chem_bio_answer(const std::string& raw_question,
+                                       const std::vector<hdc::FactInfo>& all_facts) {
+    const std::string q = to_lower_copy(raw_question);
+
+    auto attach_if_same_domain = [&](const std::string& ans, const char* kw1, const char* kw2) -> std::string {
+        for (const auto& f : all_facts) {
+            if (f.id.rfind("agent_data_", 0) == 0 || f.id.rfind("syllabus_", 0) == 0 || f.id.rfind("ai_note_", 0) == 0) continue;
+            const std::string fl = to_lower_copy(f.text);
+            if (fl.find(kw1) != std::string::npos && fl.find(kw2) != std::string::npos) {
+                return ans + "\nConnected to your uploaded notes: " + f.text;
+            }
+        }
+        return ans;
+    };
+
+    // Chemistry core logic
+    if (q.find("acid") != std::string::npos && q.find("base") != std::string::npos) {
+        return attach_if_same_domain(
+            "When an acid reacts with a base, they undergo neutralization: H+ ions from the acid combine with OH- ions from the base to form water (H2O) and a salt.",
+            "acid", "base");
+    }
+    if (q.find("ionic") != std::string::npos || q.find("covalent") != std::string::npos) {
+        return attach_if_same_domain(
+            "Ionic bonds form by transferring electrons between atoms (creating opposite ions), whereas covalent bonds form when atoms share pairs of electrons.",
+            "bond", "electron");
+    }
+    if (q.find("exothermic") != std::string::npos || q.find("endothermic") != std::string::npos) {
+        return attach_if_same_domain(
+            "Exothermic reactions release heat to the surroundings so temperature rises, while endothermic reactions absorb heat from the surroundings so temperature drops.",
+            "heat", "reaction");
+    }
+    if (q.find("oxidation") != std::string::npos || q.find("reduction") != std::string::npos || q.find("redox") != std::string::npos) {
+        return attach_if_same_domain(
+            "Oxidation is the loss of electrons (or gain of oxygen), while reduction is the gain of electrons (or loss of oxygen). Both occur together in redox reactions.",
+            "oxidation", "electron");
+    }
+    // Biology core logic
+    if (q.find("osmosis") != std::string::npos || q.find("hypotonic") != std::string::npos || q.find("hypertonic") != std::string::npos) {
+        if (q.find("hypotonic") != std::string::npos) {
+            return attach_if_same_domain(
+                "In a hypotonic solution, water enters the cell by osmosis: animal cells swell and may burst, while plant cells become firm and turgid.",
+                "osmosis", "cell");
+        }
+        if (q.find("hypertonic") != std::string::npos) {
+            return attach_if_same_domain(
+                "In a hypertonic solution, water leaves the cell by osmosis so the cell shrinks (plasmolysis in plant cells).",
+                "osmosis", "cell");
+        }
+        return attach_if_same_domain(
+            "Osmosis is the movement of water molecules through a semi-permeable membrane from higher water concentration to lower water concentration.",
+            "osmosis", "water");
+    }
+    if (q.find("photosynthesis") != std::string::npos || q.find("chlorophyll") != std::string::npos) {
+        return attach_if_same_domain(
+            "In photosynthesis, chloroplasts use sunlight captured by chlorophyll to combine carbon dioxide and water into glucose and oxygen: 6CO2 + 6H2O + light -> C6H12O6 + 6O2.",
+            "photosynthesis", "glucose");
+    }
+    if (q.find("mitochondria") != std::string::npos || q.find("cellular respiration") != std::string::npos) {
+        return attach_if_same_domain(
+            "Cellular respiration in the mitochondria breaks down glucose with oxygen to release usable energy (ATP), producing carbon dioxide and water.",
+            "mitochondria", "atp");
+    }
+    if (q.find("mitosis") != std::string::npos || q.find("meiosis") != std::string::npos) {
+        return attach_if_same_domain(
+            "Mitosis makes two identical diploid body cells for growth and repair, while meiosis makes four genetically varied haploid gametes for reproduction.",
+            "mitosis", "cell");
+    }
+    return "";
+}
+
 }  // namespace webui

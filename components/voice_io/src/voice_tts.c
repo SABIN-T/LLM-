@@ -278,10 +278,10 @@ static size_t synth_phoneme(VoiceTts* tts,
 
 VoiceTtsConfig voice_tts_default_config(void) {
     VoiceTtsConfig cfg;
-    cfg.pitch_hz      = 220.0f;  /* Tuned 20-year-old female voice fundamental F0 */
-    cfg.formant_scale = 1.16f;   /* Young female vocal-tract formant scaling */
-    cfg.speed         = 1.04f;
-    cfg.volume        = 0.78f;
+    cfg.pitch_hz      = 214.0f;  /* Warm, sweet Indian-English young female fundamental F0 */
+    cfg.formant_scale = 1.13f;   /* Soft natural female vocal-tract formant scaling */
+    cfg.speed         = 0.86f;   /* Unhurried, clear conversational speaking pace */
+    cfg.volume        = 0.80f;
     return cfg;
 }
 
@@ -339,9 +339,10 @@ size_t voice_tts_synthesize(VoiceTts* tts,
     const size_t tlen = strlen(text);
     const bool is_question = (tlen > 0 && text[tlen - 1] == '?');
     for (size_t i = 0; i < seq_len; ++i) {
-        /* Gentle natural young-female intonation: soft rise on questions, smooth fall on statements */
+        /* Warm melodic Indian-English prosody: gentle wave intonation + soft rising question cadence */
         const float progress = (seq_len > 1) ? ((float)i / (float)(seq_len - 1)) : 0.0f;
-        const float contour = is_question ? (0.98f + 0.14f * progress) : (1.06f - 0.14f * progress);
+        const float wave     = 0.035f * sinf(progress * 6.283185f);
+        const float contour  = is_question ? (0.98f + 0.11f * progress + wave) : (1.03f - 0.09f * progress + wave);
         const float f0 = tts->cfg.pitch_hz * contour;
         total_samples += synth_phoneme(tts, seq[i], f0, on_pcm, user_ctx);
     }

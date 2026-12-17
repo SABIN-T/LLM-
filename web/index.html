@@ -1515,25 +1515,43 @@
       }
 
       /* =========================================================================
-       * 2-VOICE. Unified 20-Year-Old Female Voice Engine (Single Voice Across ALL Agents)
+       * 2-VOICE. Sweet, Warm Indian-English Female Voice Engine (Emotional Prosody)
+       *          Prioritizes natural en-IN female voices (Neerja / Heera / Google India)
+       *          with gentle unhurried pace (0.84-0.89), natural warm pitch (1.01-1.05),
+       *          and sentence-by-sentence emotional pauses so it NEVER sounds robotic!
        * ========================================================================= */
       let preferredFemaleVoice = null;
+      let speechGenId = 0;
+
       function selectYoungFemaleVoice() {
         if (!("speechSynthesis" in window)) return null;
         const voices = speechSynthesis.getVoices() || [];
         if (!voices.length) return null;
-        // Rank clear, natural young adult female English voices (Edge/Chrome/Safari/Android)
-        const priorityPatterns = [
+
+        // 1. Strictly prioritize sweet Indian-English (en-IN) female voices first
+        const indianPriority = [
+          /neerja.*expressive/i, /neerja.*online.*natural/i, /neerja.*natural/i, /neerja/i,
+          /google.*india.*female/i, /microsoft heera/i, /heera/i, /kavya/i, /aditi/i, /raveena/i, /priya/i
+        ];
+        for (const pat of indianPriority) {
+          const hit = voices.find(v => pat.test(v.name || ""));
+          if (hit) { preferredFemaleVoice = hit; return hit; }
+        }
+        const anyIndianFemale = voices.find(v =>
+          /^en[-_]in\b/i.test(v.lang || "") && !/\b(male|prabhat|ravi|madhur|hemant)\b/i.test(v.name || "")
+        );
+        if (anyIndianFemale) { preferredFemaleVoice = anyIndianFemale; return anyIndianFemale; }
+
+        // 2. Fallback to soft, natural neural female voices (avoiding harsh robotic SAPI voices)
+        const softFallback = [
           /aria.*online.*natural/i, /jenny.*online.*natural/i, /sonia.*online/i,
-          /neerja.*online/i, /samantha/i, /google uk english female/i,
-          /google us english/i, /microsoft aria/i, /microsoft jenny/i,
-          /microsoft zira/i, /microsoft heera/i, /karen/i, /victoria/i,
-          /female/i, /woman/i, /ava/i, /allison/i, /emma/i
+          /samantha/i, /google uk english female/i, /microsoft aria/i, /microsoft jenny/i,
+          /karen/i, /emma/i, /ava/i, /female/i
         ];
         const enVoices = voices.filter(v => /^en\b/i.test(v.lang || ""));
         const pool = enVoices.length ? enVoices : voices;
-        for (const pat of priorityPatterns) {
-          const hit = pool.find(v => pat.test(v.name));
+        for (const pat of softFallback) {
+          const hit = pool.find(v => pat.test(v.name || ""));
           if (hit) { preferredFemaleVoice = hit; return hit; }
         }
         preferredFemaleVoice = pool[0] || null;
@@ -1544,18 +1562,28 @@
         speechSynthesis.onvoiceschanged = () => selectYoungFemaleVoice();
       }
 
-      /** Speak any agent's reply using ONE unified, tuned 20-year-old female voice (auto-detects script)! */
+      /** Speak with a sweet, gentle Indian-English female voice and sentence-by-sentence emotional pauses! */
       function speakAsYoungFemaleVoice(text, toneObj) {
         if (!("speechSynthesis" in window) || !text) return;
+        speechGenId++;
+        const myGen = speechGenId;
         speechSynthesis.cancel();
-        const cleanSpeech = text
+
+        const cleanSpeech = String(text)
           .replace(/\n+/g, ". ")
+          .replace(/\^2\b/g, " squared ")
+          .replace(/\^3\b/g, " cubed ")
+          .replace(/\s*\+\s*/g, " plus ")
           .replace(/\s*\*\s*/g, " times ")
+          .replace(/\s*=\s*/g, " equals ")
+          .replace(/(\d)\s*\/\s*(\d)/g, "$1 divided by $2")
+          .replace(/(\d)\s*%/g, "$1 percent")
+          .replace(/—/g, ", ")
           .replace(/\s+/g, " ")
           .trim();
-        const u = new SpeechSynthesisUtterance(cleanSpeech);
+        if (!cleanSpeech) return;
 
-        // Detect non-English Indic scripts so Malayalam/Hindi/Tamil replies speak naturally
+        // Detect Indic script if present; default English to warm Indian English (en-IN)
         let targetLang = "en";
         if (/[\u0D00-\u0D7F]/.test(cleanSpeech)) targetLang = "ml";
         else if (/[\u0900-\u097F]/.test(cleanSpeech)) targetLang = "hi";
@@ -1566,22 +1594,55 @@
           ? (voices.find(vx => new RegExp(`^${targetLang}\\b`, "i").test(vx.lang || "") && /female|sobhana|swara|pallavi|neerja/i.test(vx.name)) ||
             voices.find(vx => new RegExp(`^${targetLang}\\b`, "i").test(vx.lang || "")))
           : (preferredFemaleVoice || selectYoungFemaleVoice());
-        if (v) u.voice = v;
-        u.lang = (v && v.lang) ? v.lang : (targetLang === "ml" ? "ml-IN" : targetLang === "hi" ? "hi-IN" : targetLang === "ta" ? "ta-IN" : "en-US");
-        u.pitch = (toneObj && toneObj.pitch) ? Math.max(1.08, Math.min(1.20, toneObj.pitch)) : 1.15;
-        u.rate = (toneObj && toneObj.rate) ? Math.max(0.92, Math.min(1.10, toneObj.rate)) : 1.01;
-        speechSynthesis.speak(u);
+
+        const basePitch = (toneObj && toneObj.pitch) ? Math.max(0.98, Math.min(1.06, toneObj.pitch)) : 1.03;
+        const baseRate  = (toneObj && toneObj.rate)  ? Math.max(0.78, Math.min(0.92, toneObj.rate))  : 0.86;
+        const toneKey   = (toneObj && toneObj.key) || "calm";
+
+        // Split into natural spoken clauses/sentences for human-like emotional intonation & gentle breath pauses
+        const parts = cleanSpeech
+          .split(/(?<=[.!?])\s+/)
+          .map(s => s.trim())
+          .filter(Boolean);
+        const chunks = parts.length ? parts : [cleanSpeech];
+
+        let idx = 0;
+        const speakNext = () => {
+          if (myGen !== speechGenId || idx >= chunks.length) return;
+          const seg = chunks[idx++];
+          const u = new SpeechSynthesisUtterance(seg);
+          if (v) u.voice = v;
+          u.lang = (v && v.lang) ? v.lang : (targetLang === "ml" ? "ml-IN" : targetLang === "hi" ? "hi-IN" : targetLang === "ta" ? "ta-IN" : "en-IN");
+
+          // Subtle emotional prosody modulation (sweet warm lift on greetings/questions, gentle slower pace on care)
+          let p = basePitch;
+          let r = baseRate;
+          if (seg.endsWith("?")) { p += 0.03; r -= 0.02; }
+          else if (toneKey === "warm" && idx === 1) { p += 0.02; }
+          else if (toneKey === "empathetic") { p -= 0.01; r -= 0.03; }
+
+          u.pitch = Math.max(0.96, Math.min(1.08, p));
+          u.rate  = Math.max(0.76, Math.min(0.93, r));
+          u.volume = 1.0;
+
+          u.onend = () => {
+            if (myGen !== speechGenId) return;
+            if (idx < chunks.length) setTimeout(speakNext, 180);
+          };
+          speechSynthesis.speak(u);
+        };
+        speakNext();
       }
 
-      /** Specialist Agent tag helper (0 KB RAM, < 0.05 ms routing). */
+      /** Specialist Agent tag helper — unified sweet Indian-English female voice across all agents. */
       function agentForRole(roleKey, requested = "auto", baseTone = null) {
         const map = {
-          daily: { key: "warm", name: "Daily Friend Agent", pitch: 1.18, rate: 1.03 },
-          support: { key: "empathetic", name: "Daily Friend Agent (Care)", pitch: 1.11, rate: 0.95 },
-          syllabus: { key: "calm", name: "Syllabus Strategist Agent", pitch: 1.14, rate: 1.02 },
-          topic: { key: "calm", name: "Topic Mentor Agent", pitch: 1.15, rate: 1.00 },
-          problem: { key: "focused", name: "Problem & What-If Agent", pitch: 1.13, rate: 1.05 },
-          vision: { key: "calm", name: "Visual & Diagram Agent", pitch: 1.16, rate: 1.00 }
+          daily:    { key: "warm",       name: "Daily Friend Agent",        pitch: 1.04, rate: 0.87 },
+          support:  { key: "empathetic", name: "Daily Friend Agent (Care)", pitch: 1.01, rate: 0.81 },
+          syllabus: { key: "calm",       name: "Syllabus Strategist Agent", pitch: 1.03, rate: 0.86 },
+          topic:    { key: "calm",       name: "Topic Mentor Agent",        pitch: 1.03, rate: 0.85 },
+          problem:  { key: "focused",    name: "Problem & What-If Agent",   pitch: 1.02, rate: 0.86 },
+          vision:   { key: "calm",       name: "Visual & Diagram Agent",    pitch: 1.03, rate: 0.85 }
         };
         if (requested !== "auto" && map[requested]) return map[requested];
         if (baseTone && baseTone.key === "empathetic" && roleKey === "daily") return map.support;
@@ -2054,41 +2115,67 @@
         return s;
       }
 
-      /** Rephrase grounded study sentences into natural student-friendly tutor language (no invented facts). */
-      function paraphraseNaturally(sentence, roleIndex, topicLabel) {
+      /** Rephrase grounded study sentences into fresh, original, spoken mentor sentences tailored to WHAT the user asked. */
+      function paraphraseNaturally(sentence, roleIndex, topicLabel, questionText = "") {
         let s = cleanTextbookSentence(sentence);
         if (!s) return "";
 
+        // Strip stiff textbook framing and rewrite passive academic structures into natural spoken English
         s = s
-          .replace(/\bis defined as\b/i, "means")
-          .replace(/\bis known as\b/i, "is called")
-          .replace(/\bmay be defined as\b/i, "can be understood as")
-          .replace(/\bthe magnitude of maximum displacement\b/i, "the farthest distance moved")
-          .replace(/\bto one side from its equilibrium position\b/i, "to one side from its resting balance point")
-          .replace(/\babout its mean position\b/i, "around its central resting point")
-          .replace(/\bto and fro motion\b/i, "steady back-and-forth movement")
-          .replace(/\bnumber of oscillations per second\b/i, "count of complete cycles every second")
-          .replace(/\btime taken for one complete\b/i, "time needed to complete one full")
-          .replace(/\btherefore,\s*/i, "so ")
-          .replace(/\bhence,\s*/i, "because of this, ")
-          .replace(/\bthus,\s*/i, "in other words, ");
+          .replace(/^(it is observed that|it can be seen that|note that|remember that|we can say that|in general,)\s+/i, "")
+          .replace(/\bis defined as\b/gi, "simply means")
+          .replace(/\bmay be defined as\b/gi, "can be understood as")
+          .replace(/\bis known as\b/gi, "is called")
+          .replace(/\bis termed as\b/gi, "is called")
+          .replace(/\bis referred to as\b/gi, "is called")
+          .replace(/\bconsists of\b/gi, "is made up of")
+          .replace(/\bis composed of\b/gi, "is built from")
+          .replace(/\bis responsible for\b/gi, "handles")
+          .replace(/\btakes place when\b/gi, "happens when")
+          .replace(/\boccurs when\b/gi, "happens when")
+          .replace(/\bresults in\b/gi, "leads to")
+          .replace(/\binversely proportional to\b/gi, "moves in the opposite direction of")
+          .replace(/\bdirectly proportional to\b/gi, "increases directly along with")
+          .replace(/\bcan be expressed as\b/gi, "is written as")
+          .replace(/\bthe phenomenon in which\b/gi, "what happens when")
+          .replace(/\bthe process by which\b/gi, "the way")
+          .replace(/\bthe magnitude of maximum displacement\b/gi, "the farthest distance moved")
+          .replace(/\bto one side from its equilibrium position\b/gi, "to one side from its resting balance point")
+          .replace(/\babout its mean position\b/gi, "around its central resting point")
+          .replace(/\bto and fro motion\b/gi, "steady back-and-forth movement")
+          .replace(/\bnumber of oscillations per second\b/gi, "number of complete cycles every second")
+          .replace(/\btime taken for one complete\b/gi, "time needed for one full")
+          .replace(/\btherefore,\s*/gi, "so ")
+          .replace(/\bhence,\s*/gi, "because of this, ")
+          .replace(/\bthus,\s*/gi, "in short, ")
+          .replace(/\s{2,}/g, " ")
+          .trim();
 
+        const qLow = String(questionText || "").toLowerCase();
         s = s.charAt(0).toUpperCase() + s.slice(1);
         if (roleIndex === 0) {
-          if (topicLabel && /^(It|This)\s+(is|refers|means|occurs|represents)\b/i.test(s)) {
+          if (topicLabel && /^(It|This)\s+(is|refers|means|occurs|represents|happens)\b/i.test(s)) {
             const capTopic = topicLabel.charAt(0).toUpperCase() + topicLabel.slice(1);
             s = s.replace(/^(It|This)\b/i, capTopic);
+          }
+          // Reshape opener according to user's actual question intent ("why", "how")
+          if (/^why\b/.test(qLow) && !/^(because|the reason|this happens)/i.test(s)) {
+            const body = s.charAt(0).toLowerCase() + s.slice(1);
+            s = `This happens because ${body}`;
+          } else if (/^how\s+(?:does|do|is|are)\b/.test(qLow) && !/^(it works|by |first)/i.test(s)) {
+            const body = s.charAt(0).toLowerCase() + s.slice(1);
+            s = `It works this way: ${body}`;
           }
           return s;
         }
 
         const connectors = [
-          "Building on that, ",
-          "Another key detail to remember is that ",
-          "Also keep in mind that "
+          "On top of that, ",
+          "In practical terms, ",
+          "Also, "
         ];
         const conn = connectors[(roleIndex - 1) % connectors.length];
-        const keepCap = /^[A-Z]{2,}\b|^(I|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Dr\.|Mr\.|Ms\.|SI)\b/.test(s);
+        const keepCap = /^[A-Z]{2,}\b|^(I|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Dr\.|Mr\.|Ms\.|SI|Ohm|Newton|DNA|RNA|ATP)\b/.test(s);
         const body = keepCap ? s : (s.charAt(0).toLowerCase() + s.slice(1));
         return conn + body;
       }
@@ -2570,6 +2657,488 @@
         const toks = tokenizeContent(text).slice(0, 3);
         const fallback = toks.length ? toks.map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(" / ") : "General Study Note";
         return { name: fallback, rule: null };
+      }
+
+      /* =========================================================================
+       * 2C. Safe General Arithmetic, Scientific Calculator & Chemistry/Biology
+       *     Logical Engine (ZERO eval(), 0 KB PSRAM, strict domain connection)
+       * ========================================================================= */
+      function detectScientificDomain(text) {
+        const t = String(text || "").toLowerCase();
+        const scores = { chemistry: 0, biology: 0, physics: 0, math: 0 };
+        const addMatches = (dom, re) => { const m = t.match(re); if (m) scores[dom] += m.length; };
+        addMatches("chemistry", /\b(chem\w*|atom\w*|molecule\w*|molar|mole|moles|acid\w*|base|bases|alkali|ph|poh|salt|ionic|covalent|oxid\w*|reduc\w*|catalyst|periodic table|element|compound|valence|valency|exothermic|endothermic|neutraliz\w*|h2o|co2|h2so4|hcl|naoh|nacl|caco3|nh3|ch4|c6h12o6)\b/g);
+        addMatches("biology", /\b(biolog\w*|cell|cells|mitochondri\w*|chloroplast|photosynthesis|respiration|osmosis|diffusion|hypotonic|hypertonic|isotonic|plasmolysis|mitosis|meiosis|dna|rna|gene|genes|genetics|chromosome|enzyme|ribosome|nucleus|lysosome|vacuole|tissue|organ|blood|heart|lungs|neuron|ecosystem|bacteria|virus|punnett|dominant|recessive|magnification|plant|leaf|stomata|atp)\b/g);
+        addMatches("physics", /\b(physic\w*|ohm|voltage|current|resistance|resistor|circuit|ampere|volt|watt|joule|newton|force|mass|accelerat\w*|velocity|speed|momentum|inertia|gravity|friction|pressure|pascal|oscillat\w*|pendulum|frequency|hertz|wavelength|amplitude|wave|sound|light|optic\w*|refract\w*|reflect\w*|lens|mirror|magnet\w*|kinetic|potential energy)\b/g);
+        addMatches("math", /\b(add|plus|minus|subtract|multiply|times|divide|percent|percentage|square root|sqrt|cube root|average|mean|area|perimeter|triangle|circle|rectangle|algebra|quadratic|pythagor\w*|probability|fraction|ratio|calculate|compute|solve)\b/g);
+        let best = "general", bestVal = 0;
+        for (const [k, v] of Object.entries(scores)) {
+          if (v > bestVal) { bestVal = v; best = k; }
+        }
+        return best;
+      }
+
+      /** Connect an uploaded PDF note ONLY if it is logically & scientifically in the SAME domain and shares real core concepts! */
+      function findScientificallyConnectedPdfNote(question, domain, coreKeywords, allFacts) {
+        const contentFacts = (allFacts || []).filter(f => !/^(agent_data_|syllabus_|ai_note_|book_metadata)/.test(f.id));
+        if (!contentFacts.length || !coreKeywords.length) return null;
+        let bestFact = null, bestScore = 0;
+        for (const f of contentFacts) {
+          const fDom = detectScientificDomain(f.text);
+          // Strict logical domain gate: NEVER link a Physics chunk into Chemistry/Biology (or vice versa)
+          if (domain !== "general" && fDom !== "general" && fDom !== domain) continue;
+          const low = f.text.toLowerCase();
+          let hits = 0;
+          for (const kw of coreKeywords) {
+            if (low.includes(kw)) hits++;
+          }
+          if (hits >= 2 || (hits >= 1 && fDom === domain && coreKeywords.some(kw => kw.length >= 6 && low.includes(kw)))) {
+            const sc = hits + (fDom === domain ? 1.5 : 0);
+            if (sc > bestScore) { bestScore = sc; bestFact = f; }
+          }
+        }
+        return bestFact;
+      }
+
+      /** Safe recursive-descent BODMAS math evaluator (+, -, *, /, ^, %, parentheses, sqrt) — NO eval()! */
+      function evaluateSafeMathExpr(exprStr) {
+        const tokens = [];
+        let i = 0;
+        const s = exprStr.replace(/\s+/g, "");
+        while (i < s.length) {
+          const ch = s[i];
+          if (/[0-9.]/.test(ch)) {
+            let num = "";
+            while (i < s.length && /[0-9.]/.test(s[i])) num += s[i++];
+            if (num.split(".").length > 2) return null;
+            tokens.push({ t: "num", v: parseFloat(num) });
+          } else if (s.slice(i, i + 4).toLowerCase() === "sqrt") {
+            tokens.push({ t: "fn", v: "sqrt" });
+            i += 4;
+          } else if ("+-*/^()%".includes(ch)) {
+            tokens.push({ t: "op", v: ch });
+            i++;
+          } else {
+            return null;
+          }
+        }
+        if (!tokens.length) return null;
+        let pos = 0;
+        const peek = () => tokens[pos];
+        const next = () => tokens[pos++];
+
+        function parseExpr() {
+          let val = parseTerm();
+          while (peek() && peek().t === "op" && (peek().v === "+" || peek().v === "-")) {
+            const op = next().v;
+            const rhs = parseTerm();
+            val = op === "+" ? val + rhs : val - rhs;
+          }
+          return val;
+        }
+        function parseTerm() {
+          let val = parsePower();
+          while (peek() && peek().t === "op" && (peek().v === "*" || peek().v === "/" || peek().v === "%")) {
+            const op = next().v;
+            const rhs = parsePower();
+            if (op === "/") {
+              if (rhs === 0) throw new Error("DIV0");
+              val = val / rhs;
+            } else if (op === "%") {
+              val = val % rhs;
+            } else {
+              val = val * rhs;
+            }
+          }
+          return val;
+        }
+        function parsePower() {
+          let base = parseUnary();
+          if (peek() && peek().t === "op" && peek().v === "^") {
+            next();
+            const exp = parsePower();
+            base = Math.pow(base, exp);
+          }
+          return base;
+        }
+        function parseUnary() {
+          if (peek() && peek().t === "op" && (peek().v === "+" || peek().v === "-")) {
+            const op = next().v;
+            const v = parseUnary();
+            return op === "-" ? -v : v;
+          }
+          if (peek() && peek().t === "fn" && peek().v === "sqrt") {
+            next();
+            const v = parseUnary();
+            if (v < 0) throw new Error("NEG_SQRT");
+            return Math.sqrt(v);
+          }
+          return parsePrimary();
+        }
+        function parsePrimary() {
+          const tk = peek();
+          if (!tk) throw new Error("SYNTAX");
+          if (tk.t === "num") { next(); return tk.v; }
+          if (tk.t === "op" && tk.v === "(") {
+            next();
+            const val = parseExpr();
+            if (!peek() || peek().v !== ")") throw new Error("SYNTAX");
+            next();
+            return val;
+          }
+          throw new Error("SYNTAX");
+        }
+        try {
+          const out = parseExpr();
+          if (pos !== tokens.length || !Number.isFinite(out)) return null;
+          return out;
+        } catch (err) {
+          if (err.message === "DIV0") return "DIV0";
+          if (err.message === "NEG_SQRT") return "NEG_SQRT";
+          return null;
+        }
+      }
+
+      function fmtNum(n) {
+        if (!Number.isFinite(n)) return String(n);
+        if (Math.abs(n - Math.round(n)) < 1e-9) return String(Math.round(n));
+        return String(Number(n.toFixed(6)));
+      }
+
+      /** Full General Arithmetic & Everyday Math Solver (addition, subtraction, multiplication, division, %, powers, roots, areas, averages). */
+      function trySolveGeneralMath(rawText) {
+        const s = String(rawText || "").trim();
+        const low = s.toLowerCase();
+
+        // Don't hijack physics-unit word problems (let physics solver handle kg, m/s, ohms, volts, oscillations)
+        if (/\b(kg|ohms?|volts?|amperes?|amps?|hertz|hz|oscillations?|m\/s|moles?|molar|grams?|\bg\b|ph)\b/.test(low)) {
+          return "";
+        }
+
+        // 1. Percentage: "15% of 240" or "20 percent of 500"
+        const pctM = low.match(/(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+(\d+(?:\.\d+)?)/);
+        if (pctM) {
+          const p = parseFloat(pctM[1]), base = parseFloat(pctM[2]);
+          const ans = (p / 100) * base;
+          return `${p}% of ${base} is ${fmtNum(ans)} (${p} / 100 * ${base}).`;
+        }
+
+        // 2. Square root / cube root / square / cube
+        const sqrtM = low.match(/(?:square\s+root\s+of|sqrt\s*\(?)\s*(-?\d+(?:\.\d+)?)\)?/);
+        if (sqrtM) {
+          const n = parseFloat(sqrtM[1]);
+          if (n < 0) return `A real square root does not exist for negative number ${n}.`;
+          return `The square root of ${n} is ${fmtNum(Math.sqrt(n))}.`;
+        }
+        const cbrtM = low.match(/cube\s+root\s+of\s+(-?\d+(?:\.\d+)?)/);
+        if (cbrtM) {
+          const n = parseFloat(cbrtM[1]);
+          return `The cube root of ${n} is ${fmtNum(Math.cbrt(n))}.`;
+        }
+        const sqM = low.match(/\bsquare\s+of\s+(-?\d+(?:\.\d+)?)/);
+        if (sqM) {
+          const n = parseFloat(sqM[1]);
+          return `${n} squared is ${fmtNum(n * n)}.`;
+        }
+        const cbM = low.match(/\bcube\s+of\s+(-?\d+(?:\.\d+)?)/);
+        if (cbM) {
+          const n = parseFloat(cbM[1]);
+          return `${n} cubed is ${fmtNum(n * n * n)}.`;
+        }
+
+        // 3. Average / Mean of numbers
+        if (/\b(average|mean)\s+of\b/.test(low)) {
+          const nums = (low.match(/-?\d+(?:\.\d+)?/g) || []).map(Number);
+          if (nums.length >= 2) {
+            const sum = nums.reduce((a, b) => a + b, 0);
+            return `The average of ${nums.join(", ")} is ${fmtNum(sum / nums.length)} (sum ${fmtNum(sum)} divided by ${nums.length}).`;
+          }
+        }
+
+        // 4. Common Geometry areas
+        const circM = low.match(/area\s+of\s+(?:a\s+)?circle.*?(?:radius|r)\s*(?:=|of|is)?\s*(\d+(?:\.\d+)?)/);
+        if (circM) {
+          const r = parseFloat(circM[1]);
+          return `Area of a circle with radius ${r} is pi * r^2 = ${fmtNum(Math.PI * r * r)}.`;
+        }
+        const rectM = low.match(/area\s+of\s+(?:a\s+)?rectangle.*?(\d+(?:\.\d+)?)\s*(?:by|x|\*|and)\s*(\d+(?:\.\d+)?)/);
+        if (rectM) {
+          const a = parseFloat(rectM[1]), b = parseFloat(rectM[2]);
+          return `Area of the rectangle is ${a} * ${b} = ${fmtNum(a * b)}.`;
+        }
+        const triM = low.match(/area\s+of\s+(?:a\s+)?triangle.*?(?:base|b)\s*(?:=|of|is)?\s*(\d+(?:\.\d+)?).*?(?:height|h)\s*(?:=|of|is)?\s*(\d+(?:\.\d+)?)/);
+        if (triM) {
+          const b = parseFloat(triM[1]), h = parseFloat(triM[2]);
+          return `Area of the triangle is 0.5 * ${b} * ${h} = ${fmtNum(0.5 * b * h)}.`;
+        }
+
+        // 5. Natural-language verbal operations ("subtract 15 from 80", "add 25 and 37", "multiply 12 by 8", "divide 144 by 12")
+        const subFromM = low.match(/\bsubtract\s+(-?\d+(?:\.\d+)?)\s+from\s+(-?\d+(?:\.\d+)?)/);
+        if (subFromM) {
+          const a = parseFloat(subFromM[1]), b = parseFloat(subFromM[2]);
+          return `${b} - ${a} = ${fmtNum(b - a)}.`;
+        }
+        const addM = low.match(/\badd\s+(-?\d+(?:\.\d+)?)\s+(?:and|to|with)\s+(-?\d+(?:\.\d+)?)/);
+        if (addM) {
+          const a = parseFloat(addM[1]), b = parseFloat(addM[2]);
+          return `${a} + ${b} = ${fmtNum(a + b)}.`;
+        }
+        const mulM = low.match(/\bmultiply\s+(-?\d+(?:\.\d+)?)\s+(?:by|and|with)\s+(-?\d+(?:\.\d+)?)/);
+        if (mulM) {
+          const a = parseFloat(mulM[1]), b = parseFloat(mulM[2]);
+          return `${a} * ${b} = ${fmtNum(a * b)}.`;
+        }
+        const divM = low.match(/\bdivide\s+(-?\d+(?:\.\d+)?)\s+by\s+(-?\d+(?:\.\d+)?)/);
+        if (divM) {
+          const a = parseFloat(divM[1]), b = parseFloat(divM[2]);
+          if (b === 0) return "Division by zero is undefined in mathematics.";
+          return `${a} / ${b} = ${fmtNum(a / b)}.`;
+        }
+
+        // 6. Convert verbal operators into math symbols and evaluate full BODMAS expression!
+        let expr = low
+          .replace(/^(?:please\s+)?(?:calculate|compute|evaluate|solve|find|what\s+is|what's|whats|tell\s+me)\s+/i, "")
+          .replace(/[?=]+$/g, "")
+          .replace(/\bplus\b/g, "+")
+          .replace(/\bminus\b/g, "-")
+          .replace(/\b(?:multiplied\s+by|times|into)\b/g, "*")
+          .replace(/\bdivided\s+by\b/g, "/")
+          .replace(/\b(?:to\s+the\s+power\s+of|raised\s+to|power)\b/g, "^")
+          .replace(/(\d)\s*[x×]\s*(\d)/g, "$1*$2")
+          .replace(/÷/g, "/")
+          .trim();
+
+        if (/[\d]\s*[+\-*/^%]\s*[\d(]|\bsqrt\s*\(/.test(expr) && /^[0-9+\-*/^().%\s]|^sqrt/i.test(expr)) {
+          const res = evaluateSafeMathExpr(expr);
+          if (res === "DIV0") return "Division by zero is undefined in mathematics.";
+          if (res === "NEG_SQRT") return "Square root of a negative number is not a real number.";
+          if (typeof res === "number") {
+            return `${expr.replace(/\s+/g, " ")} = ${fmtNum(res)}.`;
+          }
+        }
+        return "";
+      }
+
+      /** Chemistry & Biology Logical & Scientific Solver (strictly connects to uploaded PDF ONLY if logically & scientifically related!). */
+      const ATOMIC_MASS = {
+        H: 1.008, He: 4, Li: 7, Be: 9, B: 10.8, C: 12, N: 14, O: 16, F: 19, Ne: 20.2,
+        Na: 23, Mg: 24.3, Al: 27, Si: 28.1, P: 31, S: 32, Cl: 35.5, K: 39, Ca: 40,
+        Fe: 55.85, Cu: 63.55, Zn: 65.4, Ag: 107.9, I: 126.9, Ba: 137.3, Au: 197, Pb: 207.2
+      };
+
+      function computeChemicalMolarMass(formula) {
+        const re = /([A-Z][a-z]?)(\d*)/g;
+        let total = 0, consumed = 0, parts = [];
+        let m;
+        while ((m = re.exec(formula)) !== null) {
+          const el = m[1];
+          const cnt = m[2] ? parseInt(m[2], 10) : 1;
+          if (!(el in ATOMIC_MASS)) return null;
+          consumed += m[0].length;
+          total += ATOMIC_MASS[el] * cnt;
+          parts.push(`${cnt > 1 ? cnt + "*" : ""}${el}(${ATOMIC_MASS[el]})`);
+        }
+        if (consumed !== formula.length || total <= 0) return null;
+        return { mass: total, breakdown: parts.join(" + ") };
+      }
+
+      function tryChemistryBiologyScience(rawQuestion, allFacts, requestedTone) {
+        const q = String(rawQuestion || "").trim();
+        const low = q.toLowerCase();
+        const domain = detectScientificDomain(q);
+        if (domain !== "chemistry" && domain !== "biology") return null;
+
+        const wrap = (answer, coreKeywords, label) => {
+          const linked = findScientificallyConnectedPdfNote(q, domain, coreKeywords, allFacts);
+          const pdfLine = linked
+            ? `\nConnected to your uploaded notes: ${paraphraseNaturally(linked.text, 0, label, q)}`
+            : "";
+          const agent = agentForRole(domain === "chemistry" && /\d/.test(q) ? "problem" : "topic", requestedTone);
+          return {
+            answer: answer + pdfLine,
+            agent,
+            syllabusChapter: label,
+            facts: linked ? [{ id: linked.id, text: linked.text, sim: 0.90 }] : [],
+            thinking: [
+              `[1. Scientific Domain] Identified ${domain.toUpperCase()} question (${label}).`,
+              `[2. Logical Reasoning] Applied verified scientific principles/calculations directly.`,
+              `[3. PDF Coherence Check] ${linked ? `Connected scientifically with matching note [${linked.id}].` : "Uploaded notes are in a different topic/domain, so kept the answer clean without forcing unrelated PDF words."}`
+            ]
+          };
+        };
+
+        // --- CHEMISTRY CALCULATIONS & SCIENTIFIC LOGIC ---
+        if (domain === "chemistry") {
+          // 1. Molar mass & Moles for any chemical formula (e.g. "molar mass of H2SO4", "moles in 36 g of H2O")
+          const formulaMatches = q.match(/\b(?:[A-Z][a-z]?\d*){1,5}\b/g) || [];
+          const chemFormula = formulaMatches.find(tok => /[A-Z]/.test(tok) && (tok.length >= 2 || tok in ATOMIC_MASS) && !/^(I|A|IN|OF|IS|TO|AT|OR|BY|ON|AS|PH|WHAT|FIND|MOLE|MASS)$/.test(tok) && computeChemicalMolarMass(tok));
+          const gramM = low.match(/(\d+(?:\.\d+)?)\s*(?:grams?|g)\b/);
+          if (chemFormula && (/\b(molar mass|molecular mass|molecular weight|formula mass)\b/.test(low) || (gramM && /\bmoles?\b/.test(low)))) {
+            const mm = computeChemicalMolarMass(chemFormula);
+            if (mm) {
+              if (gramM && /\bmoles?\b/.test(low)) {
+                const g = parseFloat(gramM[1]);
+                const mol = g / mm.mass;
+                return wrap(
+                  `Molar mass of ${chemFormula} = ${mm.breakdown} = ${fmtNum(mm.mass)} g/mol. Using n = mass / molar mass, moles = ${g} / ${fmtNum(mm.mass)} = ${fmtNum(mol)} mol.`,
+                  ["mole", "molar", chemFormula.toLowerCase(), "mass"],
+                  `Chemistry: Moles (${chemFormula})`
+                );
+              }
+              return wrap(
+                `The molar mass of ${chemFormula} is ${fmtNum(mm.mass)} g/mol (${mm.breakdown}).`,
+                ["molar", "molecular", chemFormula.toLowerCase(), "mass"],
+                `Chemistry: Molar Mass (${chemFormula})`
+              );
+            }
+          }
+
+          // 2. pH calculation or acid/base classification
+          const concM = low.match(/(?:ph\s+of|concentration\s*(?:=|of|is)?)\s*(1e-\d+|10\^-\d+|0\.0*1)\s*m?\b/);
+          if (concM && /\bph\b/.test(low)) {
+            const valStr = concM[1].replace("10^", "1e");
+            const conc = parseFloat(valStr);
+            if (conc > 0) {
+              const ph = -Math.log10(conc);
+              const cls = ph < 7 ? "acidic" : (ph > 7 ? "basic" : "neutral");
+              return wrap(
+                `Using pH = -log10[H+], for [H+] = ${conc} M the pH is ${fmtNum(ph)}, which is ${cls} (pOH = ${fmtNum(14 - ph)}).`,
+                ["ph", "acid", "base", "hydrogen"],
+                "Chemistry: pH Scale"
+              );
+            }
+          }
+          const phValM = low.match(/\bph\s*(?:=|of|is)?\s*(\d+(?:\.\d+)?)\b/);
+          if (phValM) {
+            const ph = parseFloat(phValM[1]);
+            if (ph >= 0 && ph <= 14) {
+              const kind = ph < 7 ? "acidic (higher H+ ion concentration)" : (ph > 7 ? "basic or alkaline (higher OH- ion concentration)" : "neutral (equal H+ and OH- ions, like pure water)");
+              return wrap(
+                `A pH of ${ph} is ${kind}, with pOH = ${fmtNum(14 - ph)}.`,
+                ["ph", "acid", "base", "neutral", "alkali"],
+                "Chemistry: Acid-Base pH"
+              );
+            }
+          }
+          if (/\b(acid|base|alkali|neutraliz)\b/.test(low) && /\b(react|mix|combine|together|what happens|difference|compare|why)\b/.test(low)) {
+            return wrap(
+              "When an acid reacts with a base, they undergo neutralization: H+ ions from the acid combine with OH- ions from the base to form water (H2O) and a salt, releasing heat.",
+              ["acid", "base", "neutralization", "salt", "water"],
+              "Chemistry: Neutralization"
+            );
+          }
+          if (/\b(ionic|covalent)\b/.test(low)) {
+            return wrap(
+              "Ionic bonds form when one atom transfers electrons to another (usually a metal to a non-metal, creating oppositely charged ions), whereas covalent bonds form when non-metal atoms share pairs of electrons to reach a stable outer shell.",
+              ["ionic", "covalent", "bond", "electron"],
+              "Chemistry: Chemical Bonding"
+            );
+          }
+          if (/\b(exothermic|endothermic)\b/.test(low)) {
+            return wrap(
+              "Exothermic reactions release heat energy into the surroundings so the temperature rises (like burning fuel or neutralization), while endothermic reactions absorb heat from the surroundings so the temperature drops (like photosynthesis or melting ice).",
+              ["exothermic", "endothermic", "heat", "reaction"],
+              "Chemistry: Energy in Reactions"
+            );
+          }
+          if (/\b(oxidation|reduction|redox)\b/.test(low)) {
+            return wrap(
+              "Oxidation is the loss of electrons (or gain of oxygen), while reduction is the gain of electrons (or loss of oxygen)—remember OIL RIG. Both always happen together in a redox reaction.",
+              ["oxidation", "reduction", "redox", "electron"],
+              "Chemistry: Redox Logic"
+            );
+          }
+        }
+
+        // --- BIOLOGY CALCULATIONS & SCIENTIFIC LOGIC ---
+        if (domain === "biology") {
+          // 1. Microscope Magnification = Image size / Actual size
+          const imgSzM = low.match(/image\s*(?:size)?\s*(?:=|of|is)?\s*(\d+(?:\.\d+)?)\s*(mm|um|cm)?/);
+          const actSzM = low.match(/actual\s*(?:size)?\s*(?:=|of|is)?\s*(\d+(?:\.\d+)?)\s*(mm|um|cm)?/);
+          if (/\bmagnification\b/.test(low) && imgSzM && actSzM) {
+            const toMm = (val, unit) => unit === "cm" ? val * 10 : (unit === "um" ? val / 1000 : val);
+            const img = toMm(parseFloat(imgSzM[1]), imgSzM[2] || "mm");
+            const act = toMm(parseFloat(actSzM[1]), actSzM[2] || "mm");
+            if (act > 0) {
+              return wrap(
+                `Using Magnification = Image size / Actual size, magnification = ${fmtNum(img)} / ${fmtNum(act)} = ${fmtNum(img / act)}x.`,
+                ["magnification", "microscope", "cell"],
+                "Biology: Magnification"
+              );
+            }
+          }
+
+          // 2. Osmosis & Tonicity logic
+          if (/\b(osmosis|hypotonic|hypertonic|isotonic|plasmolysis)\b/.test(low)) {
+            if (/\bhypotonic\b|\bpure water\b/.test(low)) {
+              return wrap(
+                "In a hypotonic solution (higher water concentration outside), water moves into the cell by osmosis. An animal cell swells and may burst, while a plant cell becomes firm and turgid because of its cell wall.",
+                ["osmosis", "hypotonic", "turgid", "cell"],
+                "Biology: Osmosis (Hypotonic)"
+              );
+            }
+            if (/\bhypertonic\b|\bsalt\s*water\b|\bsalty\b|\bplasmolysis\b/.test(low)) {
+              return wrap(
+                "In a hypertonic solution (higher solute, lower water outside), water leaves the cell by osmosis so the cell shrinks—in plant cells, the membrane pulls away from the cell wall (plasmolysis).",
+                ["osmosis", "hypertonic", "plasmolysis", "cell"],
+                "Biology: Osmosis (Hypertonic)"
+              );
+            }
+            return wrap(
+              "Osmosis is the passive movement of water molecules across a semi-permeable membrane from higher water concentration to lower water concentration until balance (isotonic equilibrium) is reached.",
+              ["osmosis", "membrane", "water", "cell"],
+              "Biology: Osmosis"
+            );
+          }
+
+          // 3. Photosynthesis vs Cellular Respiration logic
+          if (/\b(photosynthesis|chloroplast|chlorophyll)\b/.test(low)) {
+            if (/\b(without|no)\s+(sunlight|light|chlorophyll|co2|carbon dioxide)\b|\bwhat if\b/.test(low)) {
+              return wrap(
+                "Without sunlight, chlorophyll, water, or carbon dioxide, photosynthesis stops because plants cannot capture light energy to convert CO2 and water into glucose and oxygen.",
+                ["photosynthesis", "chlorophyll", "glucose", "sunlight"],
+                "Biology: Photosynthesis Logic"
+              );
+            }
+            return wrap(
+              "In photosynthesis, plant chloroplasts use sunlight captured by chlorophyll to combine carbon dioxide and water into glucose (stored chemical energy) and release oxygen: 6CO2 + 6H2O + light -> C6H12O6 + 6O2.",
+              ["photosynthesis", "chloroplast", "chlorophyll", "glucose", "oxygen"],
+              "Biology: Photosynthesis"
+            );
+          }
+          if (/\b(mitochondri|cellular respiration|atp)\b/.test(low)) {
+            return wrap(
+              "Cellular respiration happens mainly in the mitochondria, where glucose reacts with oxygen to release usable energy stored as ATP, producing carbon dioxide and water as byproducts (C6H12O6 + 6O2 -> 6CO2 + 6H2O + ATP).",
+              ["mitochondria", "respiration", "glucose", "atp"],
+              "Biology: Cellular Respiration"
+            );
+          }
+
+          // 4. Mitosis vs Meiosis & DNA vs RNA
+          if (/\b(mitosis|meiosis)\b/.test(low)) {
+            return wrap(
+              "Mitosis produces two genetically identical diploid body cells for growth and repair, while meiosis produces four genetically varied haploid sex cells (gametes) with half the chromosome number for sexual reproduction.",
+              ["mitosis", "meiosis", "chromosome", "cell"],
+              "Biology: Cell Division"
+            );
+          }
+          if (/\bdna\b/.test(low) && /\brna\b/.test(low)) {
+            return wrap(
+              "DNA is double-stranded, uses deoxyribose sugar and thymine (T), and stores permanent genetic instructions in the nucleus; RNA is usually single-stranded, uses ribose sugar and uracil (U), and carries instructions out to ribosomes to build proteins.",
+              ["dna", "rna", "nucleus", "protein"],
+              "Biology: DNA vs RNA"
+            );
+          }
+          if (/\b(punnett|dominant|recessive|monohybrid)\b/.test(low)) {
+            return wrap(
+              "In a standard monohybrid cross between two heterozygous parents (Tt x Tt), the offspring genotypes follow a 1:2:1 ratio (TT : Tt : tt) and the visible phenotypes follow a 3:1 dominant-to-recessive ratio.",
+              ["genetics", "dominant", "recessive", "punnett"],
+              "Biology: Mendelian Genetics"
+            );
+          }
+        }
+
+        return null;
       }
 
       /** Solve common student physics numerical problems cleanly without inventing unknown values. */
@@ -3936,8 +4505,8 @@
         const tLow = (topicLabel + " " + question).toLowerCase();
         const isWeak = weakTopics.some(w => !w.mastered && w.count > 0 && tLow.includes(w.topic.toLowerCase()));
 
-        // Perspective 1: Core Concept Lens (grounded synthesis from highest-scoring non-clutter notes)
-        const coreText = composeMultiFactAnswer(chosenPts, topicLabel, isWeak ? detectBehaviorTone("confused", "empathetic") : tone, isContinuingTopic);
+        // Perspective 1: Core Concept Lens (original mentor rewrite tailored to WHAT the student asked!)
+        const coreText = composeMultiFactAnswer(chosenPts, topicLabel, isWeak ? detectBehaviorTone("confused", "empathetic") : tone, isContinuingTopic, question);
 
         // Perspective 2: Real-World Example & Visual/Diagram Lens
         let exampleLine = "";
@@ -3998,7 +4567,7 @@
         return arr[(friendStyleCounter++) % arr.length];
       }
 
-      function composeMultiFactAnswer(points, topicLabel, tone, isFollowUp = false) {
+      function composeMultiFactAnswer(points, topicLabel, tone, isFollowUp = false, questionText = "") {
         if (!points || points.length === 0) {
           // Clean, direct Answer-Only refusal (no extra tips or chapter dumps)
           const label = topicLabel ? `"${topicLabel}"` : "that";
@@ -4011,7 +4580,7 @@
           return `I do not have information about ${label} in your uploaded notes yet.`;
         }
 
-        const synthesized = points.map((pt, idx) => paraphraseNaturally(pt, idx, topicLabel)).join(" ");
+        const synthesized = points.map((pt, idx) => paraphraseNaturally(pt, idx, topicLabel, questionText)).join(" ");
         const cleanTopic = topicLabel ? topicLabel.trim() : "this";
 
         if (tone.key === "focused") {
@@ -4021,36 +4590,31 @@
         let opener = "";
         if (tone.key === "empathetic") {
           opener = pickFriendLine([
-            "Hey, no stress at all—this gets way easier once we take it one step at a time. ",
-            "Take a quick breath, you have got this. Here is how to picture it clearly: ",
-            "Totally normal to feel stuck on this one—let us walk through it together. "
+            "Take it easy—this is simpler than it looks. ",
+            "No stress at all, here is the clear idea: "
           ]);
         } else if (tone.key === "warm") {
           opener = pickFriendLine([
-            "Nice question—you are really connecting the dots here. ",
-            "Glad you asked that. ",
-            "You are making solid progress—here is the clear picture: "
+            "Good question. ",
+            "Here is the clear idea: "
           ]);
         } else if (isFollowUp && cleanTopic && cleanTopic !== "this") {
           opener = pickFriendLine([
-            `Sticking with ${cleanTopic} for a second—`,
-            `Good follow-up on ${cleanTopic}. `,
-            `Building on what we were just talking about with ${cleanTopic}: `
+            `Continuing with ${cleanTopic}, `,
+            `About ${cleanTopic}: `
           ]);
         } else {
           opener = pickFriendLine([
-            `Sure, here is the simple idea behind ${cleanTopic}. `,
+            `In simple words, `,
             `Think of it this way: `,
-            `Let us look at ${cleanTopic} together. `,
-            `Here is how ${cleanTopic} works in plain words: `
+            ""
           ]);
         }
 
-        // Gentle human-friend check-in every 3rd reply (natural, not repetitive)
-        const closer = (friendStyleCounter % 3 === 0)
-          ? "\n\nDoes that make sense, or do you want me to explain it even simpler or give an example?"
-          : "";
-        return opener + synthesized + closer;
+        const finalBody = opener && opener.endsWith(", ") && !/^[A-Z]{2,}\b/.test(synthesized)
+          ? (synthesized.charAt(0).toLowerCase() + synthesized.slice(1))
+          : synthesized;
+        return opener + finalBody;
       }
 
       /** Handle human-friend multi-turn follow-ups that depend directly on previous conversation turns! */
@@ -4434,6 +4998,38 @@
           dialogueState.pendingPrompt = "";
           dialogueState.casualStreak = 0;
 
+          // Fast General Arithmetic & Everyday Math Solver (addition, subtraction, multiplication, division, %, roots, areas — 0 PDF confusion!)
+          const mathAns = trySolveGeneralMath(question);
+          if (mathAns) {
+            const probAgent = agentForRole("problem", requestedTone);
+            this.rememberTurn(question, mathAns, "calculation", []);
+            return {
+              answer: mathAns,
+              tone: probAgent.name,
+              toneObj: probAgent,
+              syllabusChapter: "Math Calculation",
+              facts: [],
+              checkedCount: 0,
+              retrieval_us: Math.round((performance.now() - t0) * 1000)
+            };
+          }
+
+          // Chemistry & Biology Logical & Scientific Engine (connects to uploaded PDF ONLY if logically & scientifically aligned!)
+          const chemBioAns = tryChemistryBiologyScience(question, this.facts, requestedTone);
+          if (chemBioAns) {
+            this.rememberTurn(question, chemBioAns.answer, chemBioAns.syllabusChapter || this.lastTopic, []);
+            return {
+              answer: chemBioAns.answer,
+              tone: chemBioAns.agent.name,
+              toneObj: chemBioAns.agent,
+              syllabusChapter: chemBioAns.syllabusChapter,
+              thinking: chemBioAns.thinking || [],
+              facts: chemBioAns.facts || [],
+              checkedCount: this.facts.length,
+              retrieval_us: Math.round((performance.now() - t0) * 1000)
+            };
+          }
+
           // Build lightweight word-frequency map from stored facts so safe typo-fix ONLY trusts real frequent words!
           const memVocab = new Map();
           for (const f of this.facts) {
@@ -4695,9 +5291,13 @@
             if (nbs) for (const nb of nbs) qUploadedNeighbors.add(nb);
           }
 
-          // 1. Scan ALL study content facts (STRICTLY skip internal system metadata records like agent_data_* / syllabus_* / ai_note_* so tags NEVER leak into replies!)
+          // 1. Scan ALL study content facts with STRICT Scientific Domain Coherence Gate
+          //    (so unrelated subjects in an uploaded PDF are NEVER mixed just for sharing a common word!)
+          const qDomain = detectScientificDomain(effectiveQuestion);
           const contentFacts = this.facts.filter(f => !/^(agent_data_|syllabus_|ai_note_|book_metadata)/.test(f.id));
           const scoredFacts = contentFacts.map(f => {
+            const fDomain = detectScientificDomain(f.text);
+            const domainMismatch = (qDomain !== "general" && fDomain !== "general" && qDomain !== fDomain);
             const dist = hammingDist(qHv, f.hv);
             const sim = 1 - (2 * dist) / 2048;
             const fToks = tokenizeContent(f.text);
@@ -4717,18 +5317,21 @@
               if (fSet.has(qt) || (qst && fSet.has(qst))) matchedQueryTerms += 1.0;
               else if (ck && fConcepts.has(ck)) matchedQueryTerms += 0.75;
             }
-            // Dynamic uploaded-data word connection boost (connects domain words inside ANY uploaded file!)
+            // Dynamic uploaded-data word connection boost (ONLY when scientifically in-domain!)
             let graphLinks = 0;
-            for (const nb of qUploadedNeighbors) {
-              if (fSet.has(nb)) graphLinks++;
+            if (!domainMismatch) {
+              for (const nb of qUploadedNeighbors) {
+                if (fSet.has(nb)) graphLinks++;
+              }
             }
             const graphBoost = Math.min(0.18, graphLinks * 0.06);
-            const lexFrac = matchedQueryTerms / Math.max(1, activeQTokens.length);
+            const lexFrac = domainMismatch ? 0.0 : (matchedQueryTerms / Math.max(1, activeQTokens.length));
             // Word-connection coherence bonus: strongly reward chunks where 2+ query terms appear TOGETHER
-            const coOccurBonus = (activeQTokens.length >= 2 && matchedQueryTerms >= 2) ? 0.22 : 0.0;
+            const coOccurBonus = (!domainMismatch && activeQTokens.length >= 2 && matchedQueryTerms >= 2) ? 0.22 : 0.0;
             const activityPen = isClassroomActivitySentence(f.text) ? -0.20 : 0.0;
-            const combined = sim + 0.45 * lexFrac + coOccurBonus + graphBoost + activityPen;
-            return { id: f.id, text: f.text, dist, sim, lexFrac, combined };
+            const domainPen = domainMismatch ? -0.60 : 0.0;
+            const combined = sim + 0.45 * lexFrac + coOccurBonus + graphBoost + activityPen + domainPen;
+            return { id: f.id, text: f.text, dist, sim: domainMismatch ? 0.0 : sim, lexFrac, combined };
           }).sort((a, b) => b.combined - a.combined);
 
           const relatedFacts = scoredFacts.filter(f => f.lexFrac >= 0.40 || f.sim >= 0.14).slice(0, 15);
