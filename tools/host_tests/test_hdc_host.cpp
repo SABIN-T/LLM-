@@ -315,12 +315,43 @@ void test_retrieval_accuracy_and_benchmark() {
     EXPECT_TRUE(st.total_ram_bytes < 1200 * 1024);  // Strictly under 1.2 MB PSRAM budget
 }
 
+void test_vsa_cognitive_extensions() {
+    std::printf("[TEST] VSA Knowledge Graph, Multi-Hop, Analogy, Episodic Context & Bloom Gate...\n");
+    hdc::StoreConfig cfg;
+    cfg.max_facts = 64;
+    cfg.wal_path = "";
+    hdc::HdcMemoryStore store(cfg);
+    EXPECT_TRUE(store.init());
+    EXPECT_TRUE(store.add_fact("f1", "Force is measured in newtons."));
+    EXPECT_TRUE(store.add_fact("f2", "Pressure is measured in pascals."));
+    EXPECT_TRUE(store.add_fact("f3", "Oscillation is defined as repetitive motion about equilibrium."));
+    EXPECT_TRUE(store.knowledge_graph().triple_count() >= 3U);
+
+    const auto mh = store.knowledge_graph().multi_hop_reason("oscillation", 2);
+    EXPECT_TRUE(mh.found && mh.answer.find("repetitive motion") != std::string::npos);
+
+    const auto an = store.knowledge_graph().solve_analogy("force", "newtons", "pressure", store.encoder());
+    EXPECT_TRUE(an.found && an.answer.find("pascals") != std::string::npos);
+
+    EXPECT_TRUE(store.query_coverage("what is oscillation") > 0.5f);
+    EXPECT_TRUE(store.query_coverage("quantum superstring xylophone") < 0.1f);
+
+    hdc::EpisodicContextHv ctx;
+    hdc::Hypervector2048 hv;
+    store.encoder().encode("oscillation frequency", hv);
+    ctx.update(hv);
+    EXPECT_TRUE(ctx.has_context());
+    const auto hits = store.query_smart_with_context("its definition", 2, &ctx.vector());
+    EXPECT_TRUE(!hits.empty());
+}
+
 }  // namespace
 
 int main() {
     test_bsc_algebra_and_harley_seal();
     test_crud_and_persistence();
     test_retrieval_accuracy_and_benchmark();
+    test_vsa_cognitive_extensions();
 
     if (g_failures == 0) {
         std::printf("\nALL STAGE 1 HDC MEMORY LAYER TESTS PASSED!\n");

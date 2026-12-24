@@ -80,6 +80,10 @@ typedef struct {
 
 struct VoiceTts {
     VoiceTtsConfig cfg;
+    VoicePersonaId persona;
+    volatile bool  abort_requested;
+    bool           in_think_block;
+    char           tag_tail[16];
     BiquadState    res1, res2, res3;
     float          glottal_phase;
     uint32_t       noise_rng;
@@ -124,6 +128,19 @@ static const WordPron kExceptions[] = {
     {"tuesday", "toozdei"}, {"wednesday", "wenzdei"}, {"monday", "mandai"},
     {"friday", "fraidei"}, {"degrees", "digreez"}, {"celsius", "selsias"},
     {"am", "ei em"}, {"pm", "pee em"}, {"esp32", "ee es pee thertee too"},
+    {"quantum", "kwantam"}, {"photon", "foton"}, {"electron", "elektron"},
+    {"proton", "proton"}, {"neutron", "nootron"}, {"bohr", "bor"},
+    {"planck", "plank"}, {"schrodinger", "shroedinger"}, {"heisenberg", "haizenberg"},
+    {"hamiltonian", "hamiltonian"}, {"lagrangian", "lagranjian"}, {"eigenvalue", "aigenvalyoo"},
+    {"maxwell", "makswel"}, {"boltzmann", "boltsman"}, {"entropy", "entropi"},
+    {"fermi", "fermi"}, {"dirac", "dirak"}, {"pauli", "powli"},
+    {"lorentz", "lorents"}, {"joule", "jool"}, {"hertz", "herts"},
+    {"kelvin", "kelvin"}, {"newton", "nooton"}, {"coulomb", "koolom"},
+    {"faraday", "faradei"}, {"tesla", "tesla"}, {"lambda", "lambda"},
+    {"omega", "omega"}, {"alpha", "alfa"}, {"beta", "beta"},
+    {"gamma", "gamma"}, {"delta", "delta"}, {"sigma", "sigma"},
+    {"theta", "theta"}, {"psi", "sai"}, {"phi", "fai"},
+    {"ev", "elektron volts"}, {"hbar", "eich bar"},
     {NULL, NULL}
 };
 
@@ -153,7 +170,7 @@ static size_t word_to_phonemes(const char* word, PhonemeId* out, size_t cap) {
         const char c  = src[i];
         const char c2 = (i + 1 < slen) ? src[i + 1] : '\0';
 
-        /* Digit expansion inside mixed alphanumeric tokens (e.g., "BlueTiger42") */
+        /* Digit expansion inside mixed alphanumeric tokens (e.g., "H2O" / "E1") */
         if (c >= '0' && c <= '9') {
             char dstr[2] = {c, '\0'};
             n += word_to_phonemes(dstr, out + n, cap - n);
@@ -227,6 +244,7 @@ static size_t synth_phoneme(VoiceTts* tts,
                              ? tts->cfg.formant_scale : 1.16f;
 
     for (size_t i = 0; i < n_samples; ++i) {
+        if (tts->abort_requested) break;
         /* Smooth linear formant coarticulation transition over first 25% of phoneme */
         float alpha = (trans_samples > 0 && i < trans_samples)
                           ? ((float)i / (float)trans_samples)
@@ -264,12 +282,13 @@ static size_t synth_phoneme(VoiceTts* tts,
         chunk[chunk_pos++] = (int16_t)sample;
 
         if (chunk_pos == 256) {
-            if (on_pcm) on_pcm(chunk, chunk_pos, user_ctx);
+            if (on_pcm && !tts->abort_requested) on_pcm(chunk, chunk_pos, user_ctx);
             chunk_pos = 0;
+            if (tts->abort_requested) break;
         }
     }
 
-    if (chunk_pos > 0 && on_pcm) {
+    if (chunk_pos > 0 && on_pcm && !tts->abort_requested) {
         on_pcm(chunk, chunk_pos, user_ctx);
     }
     tts->prev_params = target;
@@ -288,9 +307,12 @@ VoiceTtsConfig voice_tts_default_config(void) {
 VoiceTts* voice_tts_create(const VoiceTtsConfig* user_cfg) {
     VoiceTts* tts = (VoiceTts*)calloc(1, sizeof(VoiceTts));
     if (!tts) return NULL;
-    tts->cfg         = user_cfg ? *user_cfg : voice_tts_default_config();
-    tts->noise_rng   = 0x12345678U;
-    tts->prev_params = kPhonemeTable[PH_SIL];
+    tts->cfg             = user_cfg ? *user_cfg : voice_tts_default_config();
+    tts->persona         = VOICE_PERSONA_NATF_MENTOR;
+    tts->abort_requested = false;
+    tts->in_think_block  = false;
+    tts->noise_rng       = 0x12345678U;
+    tts->prev_params     = kPhonemeTable[PH_SIL];
     return tts;
 }
 
@@ -304,16 +326,169 @@ void voice_tts_set_prosody(VoiceTts* tts, float pitch_hz, float speed) {
     if (speed >= 0.6f && speed <= 1.6f) tts->cfg.speed = speed;
 }
 
+void voice_tts_set_persona(VoiceTts* tts, VoicePersonaId persona) {
+    if (!tts) return;
+    tts->persona = persona;
+    switch (persona) {
+        case VOICE_PERSONA_NATF_COACH:
+            tts->cfg.pitch_hz      = 228.0f;
+            tts->cfg.formant_scale = 1.15f;
+            tts->cfg.speed         = 0.94f;
+            break;
+        case VOICE_PERSONA_NATF_GENTLE:
+            tts->cfg.pitch_hz      = 206.0f;
+            tts->cfg.formant_scale = 1.12f;
+            tts->cfg.speed         = 0.80f;
+            break;
+        case VOICE_PERSONA_NATM_PROF:
+            tts->cfg.pitch_hz      = 148.0f;
+            tts->cfg.formant_scale = 0.96f;
+            tts->cfg.speed         = 0.88f;
+            break;
+        case VOICE_PERSONA_NATF_MENTOR:
+        default:
+            tts->persona           = VOICE_PERSONA_NATF_MENTOR;
+            tts->cfg.pitch_hz      = 214.0f;
+            tts->cfg.formant_scale = 1.13f;
+            tts->cfg.speed         = 0.86f;
+            break;
+    }
+}
+
+VoicePersonaId voice_tts_get_persona(const VoiceTts* tts) {
+    return tts ? tts->persona : VOICE_PERSONA_NATF_MENTOR;
+}
+
+void voice_tts_request_abort(VoiceTts* tts) {
+    if (tts) tts->abort_requested = true;
+}
+
+void voice_tts_clear_abort(VoiceTts* tts) {
+    if (tts) tts->abort_requested = false;
+}
+
+bool voice_tts_was_aborted(const VoiceTts* tts) {
+    return tts ? tts->abort_requested : false;
+}
+
+static size_t append_spoken_str(char* out, size_t pos, size_t cap, const char* s) {
+    if (!out || !s || pos + 1 >= cap) return pos;
+    for (size_t i = 0; s[i] != '\0' && pos + 1 < cap; ++i) {
+        if (s[i] == ' ' && pos > 0 && out[pos - 1] == ' ') continue;
+        out[pos++] = s[i];
+    }
+    out[pos] = '\0';
+    return pos;
+}
+
+size_t voice_tts_normalize_spoken_math(const char* in_text, char* out_buf, size_t out_cap) {
+    if (!out_buf || out_cap == 0) return 0;
+    out_buf[0] = '\0';
+    if (!in_text) return 0;
+
+    size_t pos = 0;
+    bool in_think = false;
+    const size_t n = strlen(in_text);
+    for (size_t i = 0; i < n && pos + 1 < out_cap; ) {
+        if (!in_think && strncmp(in_text + i, "<think>", 7) == 0) {
+            in_think = true;
+            i += 7;
+            continue;
+        }
+        if (in_think) {
+            if (strncmp(in_text + i, "</think>", 8) == 0) {
+                in_think = false;
+                i += 8;
+            } else {
+                ++i;
+            }
+            continue;
+        }
+        if (strncmp(in_text + i, "^2", 2) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, " squared");
+            i += 2;
+            continue;
+        }
+        if (strncmp(in_text + i, "^3", 2) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, " cubed");
+            i += 2;
+            continue;
+        }
+        if (strncmp(in_text + i, "hbar", 4) == 0 &&
+            (i == 0 || !isalnum((unsigned char)in_text[i - 1])) &&
+            !isalnum((unsigned char)in_text[i + 4])) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "h bar");
+            i += 4;
+            continue;
+        }
+        if (strncmp(in_text + i, "eV", 2) == 0 &&
+            (i == 0 || !isalnum((unsigned char)in_text[i - 1])) &&
+            !isalnum((unsigned char)in_text[i + 2])) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "electron volts");
+            i += 2;
+            continue;
+        }
+        if (strncmp(in_text + i, "->", 2) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, " yields ");
+            i += 2;
+            continue;
+        }
+        if (strncmp(in_text + i, ">=", 2) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, " greater than or equal to ");
+            i += 2;
+            continue;
+        }
+        if (strncmp(in_text + i, "<=", 2) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, " less than or equal to ");
+            i += 2;
+            continue;
+        }
+        if (strncmp(in_text + i, "!=", 2) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, " not equal to ");
+            i += 2;
+            continue;
+        }
+        const char ch = in_text[i];
+        if (ch == '=') { pos = append_spoken_str(out_buf, pos, out_cap, " equals "); ++i; continue; }
+        if (ch == '/') { pos = append_spoken_str(out_buf, pos, out_cap, " over "); ++i; continue; }
+        if (ch == '*') {
+            if (i + 1 < n && in_text[i + 1] == '*') { i += 2; continue; }
+            pos = append_spoken_str(out_buf, pos, out_cap, " times ");
+            ++i;
+            continue;
+        }
+        if (ch == '+') { pos = append_spoken_str(out_buf, pos, out_cap, " plus "); ++i; continue; }
+        if (ch == '-' && i + 1 < n && isdigit((unsigned char)in_text[i + 1])) {
+            pos = append_spoken_str(out_buf, pos, out_cap, " minus ");
+            ++i;
+            continue;
+        }
+        if (ch == '`' || ch == '#') { ++i; continue; }
+        if (ch == '_') { pos = append_spoken_str(out_buf, pos, out_cap, " "); ++i; continue; }
+        if (ch == '\r' || ch == '\n') { pos = append_spoken_str(out_buf, pos, out_cap, " "); ++i; continue; }
+        if (ch == ' ' && (pos == 0 || out_buf[pos - 1] == ' ')) { ++i; continue; }
+        out_buf[pos++] = ch;
+        out_buf[pos] = '\0';
+        ++i;
+    }
+    while (pos > 0 && out_buf[pos - 1] == ' ') out_buf[--pos] = '\0';
+    return pos;
+}
+
 size_t voice_tts_synthesize(VoiceTts* tts,
                             const char* text,
                             VoiceTtsPcmCallback on_pcm,
                             void* user_ctx) {
-    if (!tts || !text) return 0;
+    if (!tts || !text || tts->abort_requested) return 0;
+
+    char spoken[512];
+    const size_t spoken_len = voice_tts_normalize_spoken_math(text, spoken, sizeof(spoken));
+    if (spoken_len == 0) return 0;
 
     PhonemeId seq[256];
     size_t seq_len = 0;
 
-    const char* p = text;
+    const char* p = spoken;
     while (*p && seq_len + 16 < 256) {
         while (*p && isspace((unsigned char)*p)) ++p;
         if (!*p) break;
@@ -336,9 +511,9 @@ size_t voice_tts_synthesize(VoiceTts* tts,
     }
 
     size_t total_samples = 0;
-    const size_t tlen = strlen(text);
-    const bool is_question = (tlen > 0 && text[tlen - 1] == '?');
+    const bool is_question = (spoken_len > 0 && spoken[spoken_len - 1] == '?');
     for (size_t i = 0; i < seq_len; ++i) {
+        if (tts->abort_requested) break;
         /* Warm melodic Indian-English prosody: gentle wave intonation + soft rising question cadence */
         const float progress = (seq_len > 1) ? ((float)i / (float)(seq_len - 1)) : 0.0f;
         const float wave     = 0.035f * sinf(progress * 6.283185f);
@@ -351,19 +526,53 @@ size_t voice_tts_synthesize(VoiceTts* tts,
 
 void voice_tts_stream_reset(VoiceTts* tts) {
     if (!tts) return;
-    tts->stream_len    = 0;
-    tts->stream_buf[0] = '\0';
+    tts->stream_len     = 0;
+    tts->stream_buf[0]  = '\0';
+    tts->in_think_block = false;
+    tts->tag_tail[0]    = '\0';
 }
 
 size_t voice_tts_stream_push(VoiceTts* tts,
                              const char* token_piece,
                              VoiceTtsPcmCallback on_pcm,
                              void* user_ctx) {
-    if (!tts || !token_piece) return 0;
+    if (!tts || !token_piece || tts->abort_requested) return 0;
     size_t samples = 0;
 
     for (size_t i = 0; token_piece[i] != '\0'; ++i) {
+        if (tts->abort_requested) break;
         const char ch = token_piece[i];
+
+        /* Maintain tiny rolling tail to detect <think> and </think> across token chunks */
+        size_t tlen = strlen(tts->tag_tail);
+        if (tlen + 1 >= sizeof(tts->tag_tail)) {
+            memmove(tts->tag_tail, tts->tag_tail + 1, tlen - 1);
+            tlen--;
+        }
+        tts->tag_tail[tlen++] = ch;
+        tts->tag_tail[tlen]   = '\0';
+
+        if (!tts->in_think_block && tlen >= 7 && strcmp(tts->tag_tail + tlen - 7, "<think>") == 0) {
+            tts->in_think_block = true;
+            /* Strip any partial "<think" already appended into stream_buf */
+            if (tts->stream_len >= 6) {
+                tts->stream_len -= 6;
+                tts->stream_buf[tts->stream_len] = '\0';
+            } else {
+                tts->stream_len = 0;
+                tts->stream_buf[0] = '\0';
+            }
+            continue;
+        }
+        if (tts->in_think_block) {
+            if (tlen >= 8 && strcmp(tts->tag_tail + tlen - 8, "</think>") == 0) {
+                tts->in_think_block = false;
+                tts->stream_len = 0;
+                tts->stream_buf[0] = '\0';
+            }
+            continue;
+        }
+
         if (tts->stream_len + 1 < sizeof(tts->stream_buf)) {
             tts->stream_buf[tts->stream_len++] = ch;
             tts->stream_buf[tts->stream_len]    = '\0';
@@ -382,7 +591,7 @@ size_t voice_tts_stream_push(VoiceTts* tts,
 size_t voice_tts_stream_flush(VoiceTts* tts,
                               VoiceTtsPcmCallback on_pcm,
                               void* user_ctx) {
-    if (!tts || tts->stream_len == 0) return 0;
+    if (!tts || tts->stream_len == 0 || tts->abort_requested || tts->in_think_block) return 0;
     const size_t samples = voice_tts_synthesize(tts, tts->stream_buf, on_pcm, user_ctx);
     tts->stream_len    = 0;
     tts->stream_buf[0] = '\0';

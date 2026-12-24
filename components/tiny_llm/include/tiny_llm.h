@@ -13,11 +13,17 @@ extern "C" {
 typedef struct TinyLlmContext TinyLlmHandle;
 
 typedef struct {
-    const char* model_path;         /**< Host-PC / VFS file path (used if non-NULL) */
-    const char* partition_label;    /**< ESP-IDF flash partition label (default: "llm_weights") */
-    bool        preload_to_psram;   /**< Load entire weights into PSRAM (for 6M-8M fallback) */
-    uint32_t    max_prefill_batch;  /**< Max tokens per batched GEMM prefill pass (default: 48) */
-    uint32_t    tile_rows;          /**< Rows streamed per flash read burst (default: 32) */
+    const char* model_path;            /**< Host-PC / VFS file path (used if non-NULL) */
+    const char* partition_label;       /**< ESP-IDF flash partition label (default: "llm_weights") */
+    bool        preload_to_psram;      /**< Load entire weights into PSRAM (for TQ1_58 / 6M fallback) */
+    bool        use_int4_kv;           /**< te-comp INT4 KV cache (halves KV PSRAM, enables 2x ctx) */
+    bool        enable_zo_adapter;     /**< Poor Man's Training rank-4 ZO-SGD adapter (~12 KB PSRAM) */
+    size_t      hot_psram_budget_bytes;/**< Oido v2 hybrid PSRAM cache for hottest weights */
+    uint32_t    max_prefill_batch;     /**< Max tokens per batched GEMM prefill pass (default: 48) */
+    uint32_t    tile_rows;             /**< Rows streamed per flash read burst (default: 32) */
+    size_t      expert_cache_budget_bytes; /**< SSD-LLaMA global LFU+LRU PSRAM expert cache budget */
+    bool        enable_lever_spec;     /**< LEVER self-speculative early-exit decoding */
+    bool        enable_mflash_sparse_kv; /**< MFlashKV 4x Softmax Pool sparse KV block selection */
 } TinyLlmConfig;
 
 typedef struct {
@@ -28,6 +34,10 @@ typedef struct {
     float    repetition_penalty;    /**< Penalizes recently generated tokens (>1.0f, default: 1.15f) */
     uint32_t seed;                  /**< PRNG seed (0 = dynamic clock seed for fresh replies) */
     bool     use_batched_prefill;   /**< true = single-pass batched GEMM prefill (fast!) */
+    uint32_t lever_draft_steps;     /**< Max LEVER draft tokens per cycle (default: 3) */
+    bool     enable_nougat_rep_guard; /**< Nougat VarWin_B repetition loop guard (default: true) */
+    uint32_t max_think_tokens;      /**< Qwen3/Gemini <think> budget (default: 48; 0 = off/unlimited) */
+    uint32_t think_loops_override;  /**< Adaptive recurrent thinking depth (0 = model default, 1..3) */
 } TinyLlmGenParams;
 
 typedef struct {
@@ -41,6 +51,19 @@ typedef struct {
     size_t   model_size_bytes;
     bool     using_pie_simd;
     bool     weights_in_psram;
+    bool     using_int4_kv;
+    bool     using_xip_preload;
+    uint32_t zo_steps;
+    uint32_t n_experts;
+    uint32_t n_experts_active;
+    uint32_t expert_cache_hits;
+    uint32_t expert_cache_misses;
+    uint32_t lever_drafted_tokens;
+    uint32_t lever_accepted_tokens;
+    bool     nougat_rep_triggered;
+    uint32_t effective_layers;
+    uint32_t think_tokens;
+    uint32_t pinned_prefix_tokens;
 } TinyLlmStats;
 
 /**
@@ -76,6 +99,29 @@ size_t tiny_llm_build_rag_prompt(const char* const* facts,
                                  char* out_buf,
                                  size_t out_cap);
 
+/**
+ * PersonaPlex-style role-conditioned RAG prompt builder:
+ * prepends `persona_prefix` deterministically before `<|facts|>` so the pinned
+ * attention-sink KV cache prefix matches on every conversational turn.
+ */
+size_t tiny_llm_build_persona_rag_prompt(const char* persona_prefix,
+                                         const char* const* facts,
+                                         size_t n_facts,
+                                         const char* question,
+                                         char* out_buf,
+                                         size_t out_cap);
+
+/**
+ * PersonaPlex Pinned System Prompt / Attention-Sink KV Prefix Cache (0 B extra PSRAM).
+ * Prefills `system_prompt` in one batched pass and pins its token IDs (up to 64 tokens)
+ * so subsequent `tiny_llm_generate` calls reuse the cached K/V prefix automatically.
+ */
+size_t   tiny_llm_pin_system_prompt(TinyLlmHandle* h,
+                                    const char* system_prompt,
+                                    uint32_t think_loops_override);
+void     tiny_llm_clear_pinned_prompt(TinyLlmHandle* h);
+uint32_t tiny_llm_pinned_tokens(const TinyLlmHandle* h);
+
 /** Encode UTF-8 text (including special tags <|facts|>, <|q|>, <|a|>) to token IDs. */
 size_t tiny_llm_encode(const TinyLlmHandle* h,
                        const char* text,
@@ -109,6 +155,21 @@ bool tiny_llm_generate(TinyLlmHandle* h,
                        char* out_text,
                        size_t out_cap,
                        TinyLlmStats* out_stats);
+
+/**
+ * Poor Man's Training (arXiv:3745772) Backprop-Free 2-Point ZO-SGD Rank-4 Residual Adapter.
+ * Updates only the tiny ~12 KB rank-4 adapter sitting before final RMSNorm/LM-head using
+ * two deterministic forward evaluations (zero backprop, zero extra activation RAM).
+ */
+bool     tiny_llm_zo_adapt_step(TinyLlmHandle* h,
+                                const char* prompt,
+                                const char* target_text,
+                                float lr,
+                                float eps,
+                                float* out_loss_delta);
+uint32_t tiny_llm_zo_step_count(const TinyLlmHandle* h);
+size_t   tiny_llm_zo_export(const TinyLlmHandle* h, float* out_buf, size_t max_floats);
+bool     tiny_llm_zo_import(TinyLlmHandle* h, const float* in_buf, size_t n_floats, float blend_alpha);
 
 #ifdef __cplusplus
 }

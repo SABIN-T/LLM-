@@ -1,10 +1,14 @@
 #include "voice_asr.h"
 #include "tiny_llm_simd.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define ASR_MAX_CTX_WORDS 64
+#define ASR_MAX_CTX_LEN   32
 
 #if defined(ESP_PLATFORM)
 #include "esp_heap_caps.h"
@@ -51,6 +55,10 @@ struct VoiceAsr {
     int32_t last_class;
     char    transcript[ASR_MAX_TRANSCRIPT];
     size_t  transcript_len;
+
+    /* Kroko-style contextual biasing table for textbook terms */
+    char    ctx_words[ASR_MAX_CTX_WORDS][ASR_MAX_CTX_LEN];
+    size_t  ctx_count;
 };
 
 static void* asr_alloc_aligned(size_t bytes, size_t* counter) {
@@ -351,19 +359,30 @@ void voice_asr_feed_frame(VoiceAsr* asr, const float* mel_40) {
         }
     }
 
-    /* 3. CTC classifier argmax + incremental greedy decode */
+    /* 3. CTC classifier argmax + Oido v2 blank-frame shortcut (margin > 14.0f) */
     int32_t best_cls = 0;
     float best_val = -1e30f;
+    float blank_val = -1e30f;
+    float best_non_blank = -1e30f;
     for (uint32_t cls = 0; cls < asr->hdr.n_classes; ++cls) {
         const float* hw = asr->head_weight + (size_t)cls * C;
         float v = asr->head_bias[cls];
         for (uint32_t c = 0; c < C; ++c) {
             v += asr->buf_a[c] * hw[c];
         }
+        if (cls == 0U) {
+            blank_val = v;
+        } else if (v > best_non_blank) {
+            best_non_blank = v;
+        }
         if (v > best_val) {
             best_val = v;
             best_cls = (int32_t)cls;
         }
+    }
+    if (best_cls == 0 && (blank_val - best_non_blank) > 14.0f) {
+        asr->last_class = 0;
+        return;
     }
 
     if (best_cls != 0 && best_cls != asr->last_class) {
@@ -379,6 +398,53 @@ void voice_asr_feed_frame(VoiceAsr* asr, const float* mel_40) {
     asr->last_class = best_cls;
 }
 
+static int edit_distance_bounded(const char* a, size_t la, const char* b, size_t lb) {
+    if (la > 31) la = 31;
+    if (lb > 31) lb = 31;
+    int prev[32], curr[32];
+    for (size_t j = 0; j <= lb; ++j) prev[j] = (int)j;
+    for (size_t i = 1; i <= la; ++i) {
+        curr[0] = (int)i;
+        for (size_t j = 1; j <= lb; ++j) {
+            const int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+            int m = prev[j] + 1;
+            if (curr[j - 1] + 1 < m) m = curr[j - 1] + 1;
+            if (prev[j - 1] + cost < m) m = prev[j - 1] + cost;
+            curr[j] = m;
+        }
+        memcpy(prev, curr, (lb + 1) * sizeof(int));
+    }
+    return prev[lb];
+}
+
+void voice_asr_clear_context(VoiceAsr* asr) {
+    if (!asr) return;
+    asr->ctx_count = 0U;
+}
+
+bool voice_asr_add_context_word(VoiceAsr* asr, const char* word) {
+    if (!asr || !word) return false;
+    char norm[ASR_MAX_CTX_LEN];
+    size_t n = 0;
+    for (size_t i = 0; word[i] != '\0' && n + 1 < ASR_MAX_CTX_LEN; ++i) {
+        const unsigned char c = (unsigned char)word[i];
+        if (isalpha(c)) norm[n++] = (char)tolower(c);
+        else break;
+    }
+    norm[n] = '\0';
+    if (n < 5) return false;
+    for (size_t i = 0; i < asr->ctx_count; ++i) {
+        if (strcmp(asr->ctx_words[i], norm) == 0) return true;
+    }
+    if (asr->ctx_count >= ASR_MAX_CTX_WORDS) return false;
+    strcpy(asr->ctx_words[asr->ctx_count++], norm);
+    return true;
+}
+
+size_t voice_asr_context_count(const VoiceAsr* asr) {
+    return asr ? asr->ctx_count : 0U;
+}
+
 size_t voice_asr_finalize(VoiceAsr* asr, char* out_text, size_t out_cap) {
     if (!asr || !out_text || out_cap == 0) return 0;
     size_t len = asr->transcript_len;
@@ -388,6 +454,49 @@ size_t voice_asr_finalize(VoiceAsr* asr, char* out_text, size_t out_cap) {
     if (len >= out_cap) len = out_cap - 1;
     memcpy(out_text, asr->transcript, len);
     out_text[len] = '\0';
+
+    /* Apply Kroko-style contextual biasing pass over decoded words */
+    if (asr->ctx_count > 0 && len >= 5) {
+        char out_biased[ASR_MAX_TRANSCRIPT];
+        size_t o_pos = 0;
+        size_t i = 0;
+        while (i < len && o_pos + 1 < sizeof(out_biased)) {
+            if (out_text[i] == ' ') {
+                out_biased[o_pos++] = out_text[i++];
+                continue;
+            }
+            const size_t w_start = i;
+            while (i < len && out_text[i] != ' ') ++i;
+            const size_t w_len = i - w_start;
+            const char* chosen = out_text + w_start;
+            size_t chosen_len = w_len;
+
+            if (w_len >= 5) {
+                int best_d = 3;
+                for (size_t k = 0; k < asr->ctx_count; ++k) {
+                    const char* cw = asr->ctx_words[k];
+                    if (cw[0] != out_text[w_start]) continue;
+                    const size_t cl = strlen(cw);
+                    const int diff_l = (cl > w_len) ? (int)(cl - w_len) : (int)(w_len - cl);
+                    if (diff_l > 2) continue;
+                    const int d = edit_distance_bounded(out_text + w_start, w_len, cw, cl);
+                    if (d > 0 && d < best_d) {
+                        best_d = d;
+                        chosen = cw;
+                        chosen_len = cl;
+                    }
+                }
+            }
+            if (o_pos + chosen_len >= sizeof(out_biased) || o_pos + chosen_len >= out_cap) {
+                break;
+            }
+            memcpy(out_biased + o_pos, chosen, chosen_len);
+            o_pos += chosen_len;
+        }
+        out_biased[o_pos] = '\0';
+        memcpy(out_text, out_biased, o_pos + 1);
+        len = o_pos;
+    }
     return len;
 }
 

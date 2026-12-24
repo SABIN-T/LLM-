@@ -3,6 +3,7 @@ set(VOICE_IO_SRCS
     "src/voice_asr.c"
     "src/voice_tts.c"
     "src/voice_wakeword.c"
+    "src/voice_mamba.c"
 )
 
 if(ESP_PLATFORM)

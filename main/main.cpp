@@ -1,10 +1,12 @@
 #include "emotion_behavior.hpp"
 #include "hdc_memory_store.hpp"
+#include "on_device_learner.hpp"
 #include "student_analyzer.hpp"
 #include "tiny_llm.h"
 #include "voice_asr.h"
 #include "voice_frontend.h"
 #include "voice_i2s.h"
+#include "voice_mamba.h"
 #include "voice_tts.h"
 #include "voice_wakeword.h"
 #include "weak_topic_tracker.hpp"
@@ -19,6 +21,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -57,27 +60,118 @@ static VoiceFrontend*       g_frontend    = nullptr;
 static VoiceAsr*            g_asr         = nullptr;
 static VoiceTts*            g_tts         = nullptr;
 static VoiceWakeWord*       g_wake        = nullptr;
+static VoiceMamba*          g_mamba_kws   = nullptr;
 static QueueHandle_t        g_llm_queue   = nullptr;
 static SemaphoreHandle_t    g_rag_mutex   = nullptr;
 static webui::FollowUpMemory   g_followup;
 static webui::WeakTopicTracker g_weak_tracker;
 static webui::DialogueContextState g_dialogue_ctx;
+static hdc::EpisodicContextHv g_ctx_hv;
+static odl::OnDeviceLearner   g_learner;
 static volatile bool        g_voice_en    = false;
 static bool                 g_i2s_ready   = false;
+static volatile bool        g_barge_in_abort  = false;
+static volatile bool        g_duplex_barge_in = true;
+static std::string          g_study_level     = "degree";
+static std::string          g_persona_prefix  = "You are a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.";
+
+static void pin_active_persona_prompt() {
+    if (g_llm) {
+        tiny_llm_pin_system_prompt(g_llm, g_persona_prefix.c_str(), 0U);
+    }
+}
+
+static void trigger_barge_in_interrupt() {
+    g_barge_in_abort = true;
+    if (g_tts) {
+        voice_tts_request_abort(g_tts);
+    }
+}
+
+static std::string format_persona_prefix(const std::string& level) {
+    if (level == "student") {
+        return "You are a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Student.";
+    }
+    if (level == "phd") {
+        return "You are a wise and rigorous Physics study mentor. Speak clearly and naturally without markdown. Level: PhD.";
+    }
+    if (level == "professor") {
+        return "You are a wise and authoritative Physics professor. Speak clearly and naturally without markdown. Level: Professor.";
+    }
+    return "You are a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.";
+}
+
+static VoicePersonaId map_voice_persona(const std::string& name) {
+    const std::string n = webui::to_lower_copy(name);
+    if (n == "coach") return VOICE_PERSONA_NATF_COACH;
+    if (n == "gentle") return VOICE_PERSONA_NATF_GENTLE;
+    if (n == "professor" || n == "prof") return VOICE_PERSONA_NATM_PROF;
+    return VOICE_PERSONA_NATF_MENTOR;
+}
+
+static odl::AgentClass map_agent_name_to_class(const std::string& name) {
+    const std::string n = webui::to_lower_copy(name);
+    if (n.find("daily") != std::string::npos || n.find("friend") != std::string::npos) return odl::AgentClass::DailyFriend;
+    if (n.find("syllabus") != std::string::npos || n.find("strategist") != std::string::npos) return odl::AgentClass::SyllabusStrategist;
+    if (n.find("problem") != std::string::npos || n.find("what-if") != std::string::npos) return odl::AgentClass::ProblemWhatIf;
+    if (n.find("visual") != std::string::npos || n.find("diagram") != std::string::npos) return odl::AgentClass::VisualDiagram;
+    if (n.find("direct") != std::string::npos || n.find("page") != std::string::npos) return odl::AgentClass::DirectLookup;
+    return odl::AgentClass::TopicMentor;
+}
+
+static void sync_asr_context_from_text(const std::string& text) {
+    if (!g_asr) return;
+    std::string word;
+    for (char ch : text) {
+        if (std::isalpha(static_cast<unsigned char>(ch))) {
+            word.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+        } else {
+            if (word.size() >= 6) voice_asr_add_context_word(g_asr, word.c_str());
+            word.clear();
+        }
+    }
+    if (word.size() >= 6) voice_asr_add_context_word(g_asr, word.c_str());
+}
+
+static void sync_all_asr_context() {
+    if (!g_asr || !g_store) return;
+    voice_asr_clear_context(g_asr);
+    for (const auto& f : g_store->list_facts()) {
+        sync_asr_context_from_text(f.text);
+    }
+}
 
 static void tts_pcm_to_i2s(const int16_t* samples, size_t n_samples, void* user_ctx) {
+    if (g_barge_in_abort || (g_tts && voice_tts_was_aborted(g_tts))) {
+        return;
+    }
     int64_t* first_audio_us = static_cast<int64_t*>(user_ctx);
     if (first_audio_us && *first_audio_us == 0) {
         *first_audio_us = esp_timer_get_time();
     }
     if (g_i2s_ready) {
         voice_i2s_write_spk(samples, n_samples, 200);
+        if (g_duplex_barge_in && g_frontend && n_samples > 0) {
+            float spk_e = 0.0f;
+            for (size_t i = 0; i < n_samples; ++i) {
+                const float x = static_cast<float>(samples[i]) * (1.0f / 32768.0f);
+                spk_e += x * x;
+            }
+            const float spk_db = 10.0f * std::log10(spk_e / static_cast<float>(n_samples) + 1e-10f);
+            int16_t probe[VOICE_FRAME_HOP_SAMPLES];
+            if (voice_i2s_read_mic(probe, VOICE_FRAME_HOP_SAMPLES, 0) == VOICE_FRAME_HOP_SAMPLES) {
+                if (voice_frontend_check_barge_in(g_frontend, probe, spk_db)) {
+                    trigger_barge_in_interrupt();
+                }
+            }
+        }
     }
 }
 
 /* ---------- Core 1: Dedicated TinyLLM Worker ---------- */
 
 static bool llm_token_callback(const char* piece, int32_t /*token_id*/, void* user_ctx) {
+    if (g_barge_in_abort) return false;
     auto* job = static_cast<LlmJob*>(user_ctx);
     if (piece && piece[0] != '\0') {
         std::fputs(piece, stdout);
@@ -126,6 +220,9 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
     if (!g_store) return resp;
     if (g_rag_mutex) xSemaphoreTake(g_rag_mutex, portMAX_DELAY);
 
+    g_barge_in_abort = false;
+    if (g_tts) voice_tts_clear_abort(g_tts);
+
     webui::ToneProfile tone = webui::route_specialist_agent(question, requested_tone, false);
 
     /* Layer 4 Security: Student Safety & Prompt-Injection Guard (< 0.1 ms) */
@@ -146,6 +243,17 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
     }
 
     const std::string safe_question = webui::sanitize_prompt_injection(question);
+
+    /* Learned adaptive agent hint (FQT + Tin-Tin + ProtoNet, < 6 KB RAM).
+     * Never overrides explicit user mode or safety guard! */
+    hdc::Hypervector2048 q_hv_raw;
+    g_store->encoder().encode(safe_question, q_hv_raw);
+    if (requested_tone == "auto") {
+        const auto lpred = g_learner.predict(q_hv_raw);
+        if (lpred.confidence >= 0.72f && lpred.agent != odl::AgentClass::DirectLookup) {
+            tone.name = odl::agent_class_name(lpred.agent);
+        }
+    }
 
     /* Fast stateful conversational chat path (< 1 ms): keeps Daily Friend Agent sticky across
      * back-and-forth answers ("How is your day?" -> "good") without wrongly switching to textbook search! */
@@ -252,6 +360,27 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
     /* Resolve follow-up pronouns ("What is its unit?") using recent study topic */
     const std::string resolved_q = g_followup.resolve_and_update(question);
 
+    /* VSA Knowledge Graph analogy query ("analogy a b c" or "a is to b as c is to") */
+    {
+        const std::string rq_low = webui::to_lower_copy(resolved_q);
+        std::istringstream aiss(rq_low);
+        std::string first_tok;
+        aiss >> first_tok;
+        if (first_tok == "analogy") {
+            std::string aa, bb, cc;
+            if (aiss >> aa >> bb >> cc) {
+                const auto va = g_store->knowledge_graph().solve_analogy(aa, bb, cc, g_store->encoder());
+                if (va.found) {
+                    resp.tone = "VSA Knowledge Graph";
+                    resp.answer = va.answer;
+                    resp.ok = true;
+                    if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+                    return resp;
+                }
+            }
+        }
+    }
+
     /* Fast on-device 2-Pass Direct Lookup (Chemistry/Biology Logic, Page Number, Agent Mesh, AI PDF Notes, Book Meta, Syllabus) */
     const auto all_facts_snap = g_store->list_facts();
     std::string direct_study_reply = webui::try_chem_bio_answer(resolved_q, all_facts_snap);
@@ -285,11 +414,27 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
     }
 
     const int64_t r0 = esp_timer_get_time();
-    const auto hits = g_store->query_smart(resolved_q, 3);
+    const auto hits = g_store->query_smart_with_context(
+        resolved_q, 3, g_ctx_hv.has_context() ? &g_ctx_hv.vector() : nullptr);
     const int64_t r1 = esp_timer_get_time();
+    const float bloom_cov = g_store->query_coverage(resolved_q);
+    g_ctx_hv.update(q_hv_raw);
 
     resp.retrieved_facts = hits;
     resp.retrieval_us    = (r1 - r0);
+
+    /* Bloom-filter Out-of-Knowledge check + VSA multi-hop chain enrichment */
+    if (bloom_cov < 0.05f && (hits.empty() || hits[0].similarity < 0.14f)) {
+        const auto mhop = g_store->knowledge_graph().multi_hop_reason(resolved_q, 2);
+        if (mhop.found) {
+            resp.tone   = "VSA Knowledge Graph";
+            resp.answer = mhop.answer;
+            resp.ok     = true;
+            g_followup.record_turn(question, resp.answer);
+            if (g_rag_mutex) xSemaphoreGive(g_rag_mutex);
+            return resp;
+        }
+    }
 
     /* Check structured "What if..." causal science reasoning or step-by-step numerical micro-solver */
     std::string analytic_reply = webui::try_what_if_answer(resolved_q, hits, tone);
@@ -348,7 +493,7 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
         webui::to_lower_copy(prompt_q).find(g_followup.last_topic()) == std::string::npos) {
         prompt_q += " (Recent topic: " + g_followup.last_topic() + ")";
     }
-    tiny_llm_build_rag_prompt(fact_ptrs, n_facts, prompt_q.c_str(), job.prompt, sizeof(job.prompt));
+    tiny_llm_build_persona_rag_prompt(g_persona_prefix.c_str(), fact_ptrs, n_facts, prompt_q.c_str(), job.prompt, sizeof(job.prompt));
     job.params        = tiny_llm_default_gen_params();
     /* Adaptive sampling: strict low temp (0.15) for formulas/focused exam queries, warm generative (0.42) for teaching */
     if (tone.tone == webui::BehaviorTone::Focused) {
@@ -373,15 +518,19 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
 
     int64_t first_audio_us = 0;
     if (job.stream_to_tts && job.token_queue) {
-        voice_i2s_set_mic_muted(true);
+        if (!g_duplex_barge_in) voice_i2s_set_mic_muted(true);
         voice_tts_stream_reset(g_tts);
         TokenMsg msg{};
         while (xQueueReceive(job.token_queue, &msg, portMAX_DELAY) == pdTRUE) {
             if (msg.is_end) break;
-            voice_tts_stream_push(g_tts, msg.piece, tts_pcm_to_i2s, &first_audio_us);
+            if (!g_barge_in_abort) {
+                voice_tts_stream_push(g_tts, msg.piece, tts_pcm_to_i2s, &first_audio_us);
+            }
         }
-        voice_tts_stream_flush(g_tts, tts_pcm_to_i2s, &first_audio_us);
-        voice_i2s_set_mic_muted(false);
+        if (!g_barge_in_abort) {
+            voice_tts_stream_flush(g_tts, tts_pcm_to_i2s, &first_audio_us);
+        }
+        if (!g_duplex_barge_in) voice_i2s_set_mic_muted(false);
     }
 
     xSemaphoreTake(job.done_sem, portMAX_DELAY);
@@ -444,6 +593,11 @@ static void voice_pipeline_task_core0(void* /*arg*/) {
             }
         }
 
+        if (g_mamba_kws) {
+            float kws_logits[VOICE_MAMBA_MAX_CLS] = {};
+            const int32_t kws_cls = voice_mamba_step(g_mamba_kws, mel40, kws_logits);
+            (void)kws_cls;
+        }
         if (vst == VAD_SPEECH_START) {
             voice_asr_reset(g_asr);
             voice_asr_feed_frame(g_asr, mel40);
@@ -506,6 +660,11 @@ static void print_help() {
         "  wake <on|off>         Enable/disable offline wake-word gate ('Hey Buddy')\n"
         "  wake_enroll           Record a custom 1s offline wake phrase via mic\n"
         "  pin <newpin|off>      Update or disable the Web UI Student Lock PIN (default: 2026)\n"
+        "  kg <topic>            Query VSA Knowledge Graph multi-hop reasoning chain\n"
+        "  analogy <a> <b> <c>   Solve VSA vector analogy (A : B :: C : ?)\n"
+        "  learn_stats           Show FQT/Tin-Tin/ProtoNet & ZO-SGD on-device learning stats\n"
+        "  feedback <good|bad> [agent]  Teach adaptive agent router online\n"
+        "  fedavg                Export privacy-preserving classroom FedAvg weights JSON\n"
         "  weak                  List spaced-repetition weak topics needing revision\n"
         "  list                  List all stored facts\n"
         "  stats                 Print PSRAM/SRAM/WAL/LLM/Voice memory stats\n"
@@ -524,11 +683,14 @@ static void print_stats() {
     const size_t asr_psram  = g_asr ? voice_asr_ram_bytes(g_asr) : 0;
     const size_t wake_ram   = g_wake ? voice_wake_ram_bytes(g_wake) : 0;
 
+    const auto lst = g_learner.stats();
+    const size_t mamba_ram = g_mamba_kws ? voice_mamba_ram_bytes(g_mamba_kws) : 0U;
     std::printf(
         "--- System Memory & Status ---\n"
-        "  HDC Active facts : %u / %u (PSRAM: %.2f KB, WAL: %u B)\n"
-        "  TinyLLM (Core 1) : %s (PSRAM: %.2f MB)\n"
-        "  Voice ASR (Core0): %s (PSRAM: %.1f KB | Mic: %s | Wake: %s %.1f KB)\n"
+        "  HDC Active facts : %u / %u (PSRAM: %.2f KB, WAL: %u B | KG triples: %u)\n"
+        "  TinyLLM (Core 1) : %s (PSRAM: %.2f MB | ZO steps: %u)\n"
+        "  Voice ASR (Core0): %s (PSRAM: %.1f KB | Mic: %s | Wake: %s %.1f KB | Mamba: %.1f KB)\n"
+        "  On-Device Learn  : FQT+TinTin+ProtoNet (%.1f KB | updates=%u | skips=%u | fedavg=%u)\n"
         "  Weak Topics Track: %u topic(s) flagged for revision\n"
         "  Offline TTS      : %s (I2S ready: %s)\n"
         "  Security Layers  : WPA2-PSK AP | PIN Lock: %s | LittleFS WAL: AES-256-CTR | Safety Guard: ON\n"
@@ -536,13 +698,20 @@ static void print_stats() {
         "  Free Internal RAM: %.2f KB\n",
         static_cast<unsigned>(st.active_facts), static_cast<unsigned>(st.capacity_facts),
         static_cast<double>(st.total_ram_bytes) / 1024.0, static_cast<unsigned>(st.wal_file_bytes),
+        static_cast<unsigned>(g_store->knowledge_graph().triple_count()),
         g_llm ? "LOADED" : "NOT FLASHED (0x4F0000)",
         static_cast<double>(llm_psram) / (1024.0 * 1024.0),
+        static_cast<unsigned>(g_llm ? tiny_llm_zo_step_count(g_llm) : 0U),
         g_asr ? "LOADED" : "NOT FLASHED (0x310000)",
         static_cast<double>(asr_psram) / 1024.0,
         g_voice_en ? "ON" : "OFF",
         (g_wake && voice_wake_is_enabled(g_wake)) ? "ON" : "OFF",
         static_cast<double>(wake_ram) / 1024.0,
+        static_cast<double>(mamba_ram) / 1024.0,
+        static_cast<double>(lst.ram_bytes) / 1024.0,
+        static_cast<unsigned>(lst.total_updates),
+        static_cast<unsigned>(lst.sparse_skips),
+        static_cast<unsigned>(lst.fedavg_rounds),
         static_cast<unsigned>(g_weak_tracker.weak_count()),
         g_tts ? "READY" : "OFF", g_i2s_ready ? "YES" : "NO",
         webui::is_pin_enabled() ? "ON" : "OFF",
@@ -565,13 +734,13 @@ static void run_hdc_benchmark(size_t n_facts) {
                                  std::to_string(i % 25) + " reports temperature metrics.");
     }
     const int64_t t1 = esp_timer_get_time();
-    bench_store.add_fact("target", "The workshop wifi password is BlueTiger42.");
+    bench_store.add_fact("target", "The ground state energy of hydrogen is -13.6 eV.");
 
     constexpr int kQueries = 50;
     const int64_t q0 = esp_timer_get_time();
     std::vector<hdc::QueryResult> last_res;
     for (int i = 0; i < kQueries; ++i) {
-        last_res = bench_store.query("What is the workshop wifi passwrd?", 3);
+        last_res = bench_store.query("What is the ground state enrgy of hydrogen?", 3);
     }
     const int64_t q1 = esp_timer_get_time();
 
@@ -605,10 +774,13 @@ extern "C" void app_main(void) {
     g_store = &store;
     g_rag_mutex = xSemaphoreCreateMutex();
     g_weak_tracker.init("/littlefs/weak_topics.txt");
+    g_learner.init("/littlefs/agent_learner.bin");
+    g_mamba_kws = voice_mamba_create_default();
 
     /* Stage 2: TinyLLM on Core 1 */
     TinyLlmConfig llm_cfg = tiny_llm_default_config();
     if (tiny_llm_init(&g_llm, &llm_cfg)) {
+        pin_active_persona_prompt();
         g_llm_queue = xQueueCreate(2, sizeof(LlmJob*));
         xTaskCreatePinnedToCore(llm_worker_task_core1, "llm_core1", 12288, nullptr, 5, nullptr, 1);
     } else {
@@ -628,6 +800,7 @@ extern "C" void app_main(void) {
     acfg.partition_label = VOICE_MODEL_PARTITION;
     if (voice_asr_init(&g_asr, &acfg)) {
         g_voice_en = g_i2s_ready;
+        sync_all_asr_context();
         xTaskCreatePinnedToCore(voice_pipeline_task_core0, "voice_core0", 10240, nullptr, 6, nullptr, 0);
     } else {
         ESP_LOGW(TAG, "ASR partition empty — flash asr_int8.vmod to 0x310000 (TTS & CLI still active).");
@@ -652,6 +825,74 @@ extern "C" void app_main(void) {
         s.asr_loaded    = (g_asr != nullptr);
         s.asr_ram_kb    = g_asr ? (voice_asr_ram_bytes(g_asr) / 1024U) : 0U;
         return s;
+    };
+    whandlers.on_feedback = [](const std::string& q, const std::string& agent, bool pos) {
+        if (!g_store) return false;
+        hdc::Hypervector2048 hv;
+        g_store->encoder().encode(q, hv);
+        const bool ok = g_learner.observe_feedback(hv, map_agent_name_to_class(agent), pos);
+        if (g_llm && pos && q.size() >= 6) {
+            float ld = 0.0f;
+            (void)tiny_llm_zo_adapt_step(g_llm, q.c_str(), " ", 2e-3f, 1e-2f, &ld);
+        }
+        return ok;
+    };
+    whandlers.on_learning_stats = []() {
+        const auto lst = g_learner.stats();
+        char buf[384];
+        std::snprintf(buf, sizeof(buf),
+                      "{\"total_updates\":%u,\"sparse_skips\":%u,\"fedavg_rounds\":%u,"
+                      "\"ram_bytes\":%u,\"kg_triples\":%u,\"zo_steps\":%u,\"mamba_ram_bytes\":%u}",
+                      static_cast<unsigned>(lst.total_updates),
+                      static_cast<unsigned>(lst.sparse_skips),
+                      static_cast<unsigned>(lst.fedavg_rounds),
+                      static_cast<unsigned>(lst.ram_bytes),
+                      static_cast<unsigned>(g_store ? g_store->knowledge_graph().triple_count() : 0U),
+                      static_cast<unsigned>(g_llm ? tiny_llm_zo_step_count(g_llm) : 0U),
+                      static_cast<unsigned>(g_mamba_kws ? voice_mamba_ram_bytes(g_mamba_kws) : 0U));
+        return std::string(buf);
+    };
+    whandlers.on_learning_export = []() {
+        return g_learner.export_fedavg_json();
+    };
+    whandlers.on_learning_fedavg = [](const std::string& payload, float peer_weight) {
+        return g_learner.merge_fedavg_json(payload, peer_weight);
+    };
+    whandlers.on_kg_query = [](const std::string& topic, const std::string& a,
+                               const std::string& b, const std::string& c) {
+        if (!g_store) return std::string("{}");
+        hdc::VsaAnswer ans;
+        if (!a.empty() && !b.empty() && !c.empty()) {
+            ans = g_store->knowledge_graph().solve_analogy(a, b, c, g_store->encoder());
+        } else {
+            ans = g_store->knowledge_graph().multi_hop_reason(topic, 2);
+        }
+        std::string safe = ans.answer;
+        for (char& ch : safe) {
+            if (ch == '"' || ch == '\\') ch = '\'';
+        }
+        char buf[512];
+        std::snprintf(buf, sizeof(buf),
+                      "{\"found\":%s,\"confidence\":%.3f,\"triples\":%u,\"answer\":\"%s\"}",
+                      ans.found ? "true" : "false",
+                      static_cast<double>(ans.confidence),
+                      static_cast<unsigned>(g_store->knowledge_graph().triple_count()),
+                      safe.c_str());
+        return std::string(buf);
+    };
+    whandlers.on_interrupt = []() {
+        trigger_barge_in_interrupt();
+        return true;
+    };
+    whandlers.on_persona = [](const std::string& level, const std::string& voice_persona) {
+        const std::string lv = webui::to_lower_copy(level);
+        g_study_level = (lv == "student" || lv == "degree" || lv == "phd" || lv == "professor") ? lv : "degree";
+        g_persona_prefix = format_persona_prefix(g_study_level);
+        if (g_tts) {
+            voice_tts_set_persona(g_tts, map_voice_persona(voice_persona));
+        }
+        pin_active_persona_prompt();
+        return true;
     };
     webui::start(wcfg, g_store, std::move(whandlers));
 
@@ -683,7 +924,9 @@ extern "C" void app_main(void) {
             std::getline(iss, text);
             if (!text.empty() && text.front() == ' ') text.erase(0, 1);
             if (!id.empty() && !text.empty()) {
-                std::printf("%s\n", store.add_fact(id, text) ? "OK" : "ERR");
+                const bool ok = store.add_fact(id, text);
+                if (ok) sync_asr_context_from_text(text);
+                std::printf("%s\n", ok ? "OK" : "ERR");
             }
         } else if (cmd == "del") {
             std::string id;
@@ -749,6 +992,38 @@ extern "C" void app_main(void) {
             } else {
                 std::printf("Usage: pin <4-to-16-char PIN> or pin off\n");
             }
+        } else if (cmd == "kg") {
+            std::string topic;
+            std::getline(iss, topic);
+            if (!topic.empty() && topic.front() == ' ') topic.erase(0, 1);
+            const auto ans = store.knowledge_graph().multi_hop_reason(topic, 2);
+            std::printf("%s\n", ans.found ? ans.answer.c_str() : "No matching VSA triple chain found.");
+        } else if (cmd == "analogy") {
+            std::string aa, bb, cc;
+            iss >> aa >> bb >> cc;
+            const auto ans = store.knowledge_graph().solve_analogy(aa, bb, cc, store.encoder());
+            std::printf("%s\n", ans.found ? ans.answer.c_str() : "No VSA analogy found yet.");
+        } else if (cmd == "learn_stats") {
+            const auto lst = g_learner.stats();
+            std::printf("FQT+TinTin+ProtoNet: updates=%u sparse_skips=%u fedavg_rounds=%u ram=%u B | ZO steps=%u | KG triples=%u\n",
+                        static_cast<unsigned>(lst.total_updates),
+                        static_cast<unsigned>(lst.sparse_skips),
+                        static_cast<unsigned>(lst.fedavg_rounds),
+                        static_cast<unsigned>(lst.ram_bytes),
+                        static_cast<unsigned>(g_llm ? tiny_llm_zo_step_count(g_llm) : 0U),
+                        static_cast<unsigned>(store.knowledge_graph().triple_count()));
+        } else if (cmd == "feedback") {
+            std::string kind, agent;
+            iss >> kind;
+            std::getline(iss, agent);
+            if (!agent.empty() && agent.front() == ' ') agent.erase(0, 1);
+            hdc::Hypervector2048 hv;
+            store.encoder().encode(g_followup.last_topic().empty() ? "study" : g_followup.last_topic(), hv);
+            const bool pos = (kind == "good" || kind == "yes" || kind == "1");
+            g_learner.observe_feedback(hv, map_agent_name_to_class(agent), pos);
+            std::printf("Recorded %s feedback for %s.\n", pos ? "positive" : "negative", agent.empty() ? "Topic Mentor" : agent.c_str());
+        } else if (cmd == "fedavg") {
+            std::printf("%s\n", g_learner.export_fedavg_json().c_str());
         } else if (cmd == "weak") {
             std::printf("%s\n", g_weak_tracker.try_weak_topic_reply("what are my weak topics", "").c_str());
         } else if (cmd == "list") {
@@ -763,8 +1038,13 @@ extern "C" void app_main(void) {
             size_t n = 1000;
             iss >> n;
             run_hdc_benchmark(n);
+        } else if (cmd == "duplex") {
+            std::string mode;
+            iss >> mode;
+            g_duplex_barge_in = (mode == "on");
+            std::printf("Full-duplex barge-in: %s\n", g_duplex_barge_in ? "ON" : "OFF");
         } else if (cmd == "llm_bench") {
-            run_rag_pipeline("What is the workshop wifi password?", /*speak_reply=*/false, 0);
+            run_rag_pipeline("What is the ground state energy of hydrogen?", /*speak_reply=*/false, 0);
         } else if (cmd == "clear") {
             std::printf("%s\n", store.clear() ? "CLEARED" : "ERR");
         } else {

@@ -38,6 +38,17 @@ VoiceVadState voice_frontend_process_hop(VoiceFrontend* vf,
 /** Expose radix-2 512-point real-input FFT magnitude-squared spectrum (257 bins) for testing. */
 void voice_fft512_power(const float* in_512, float* out_pow257);
 
+/** Return the RMS level (dBFS) of the most recent processed 10 ms hop. */
+float voice_frontend_last_rms_db(const VoiceFrontend* vf);
+
+/**
+ * Full-duplex PersonaPlex barge-in detector: monitors mic energy during TTS playback
+ * and returns true when sustained user speech clears the echo margin (60 ms confirm).
+ */
+bool voice_frontend_check_barge_in(VoiceFrontend* vf,
+                                   const int16_t* pcm_160,
+                                   float speaker_rms_db);
+
 #ifdef __cplusplus
 }
 #endif

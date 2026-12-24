@@ -10,6 +10,7 @@ add_executable(hdc_host_tests
     test_hdc_host.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_ops.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_encoder.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_cognitive.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_storage.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_memory_store.cpp
 )
@@ -25,6 +26,7 @@ add_executable(llm_host_tests
     ${CMAKE_CURRENT_LIST_DIR}/../../components/tiny_llm/src/tiny_llm_runtime.c
     ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_ops.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_encoder.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_cognitive.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_storage.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_memory_store.cpp
 )
@@ -48,12 +50,31 @@ add_executable(voice_host_tests
     ${CMAKE_CURRENT_LIST_DIR}/../../components/voice_io/src/voice_frontend.c
     ${CMAKE_CURRENT_LIST_DIR}/../../components/voice_io/src/voice_asr.c
     ${CMAKE_CURRENT_LIST_DIR}/../../components/voice_io/src/voice_tts.c
+    ${CMAKE_CURRENT_LIST_DIR}/../../components/voice_io/src/voice_mamba.c
     ${CMAKE_CURRENT_LIST_DIR}/../../components/tiny_llm/src/tiny_llm_simd_ref.c
 )
 target_include_directories(voice_host_tests PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}/../../components/voice_io/include
     ${CMAKE_CURRENT_LIST_DIR}/../../components/tiny_llm/include
 )
+
+# On-Device Continual Learning (FQT + Tin-Tin + TinyTrain ProtoNet + FedAvg)
+add_executable(learning_host_tests
+    test_learning_host.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../components/on_device_learning/src/on_device_learner.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_ops.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/src/hdc_encoder.cpp
+)
+target_include_directories(learning_host_tests PRIVATE
+    ${CMAKE_CURRENT_LIST_DIR}/../../components/on_device_learning/include
+    ${CMAKE_CURRENT_LIST_DIR}/../../components/hdc_memory/include
+)
+if (MSVC)
+    target_compile_options(learning_host_tests PRIVATE /O2 /W4)
+else()
+    target_compile_options(learning_host_tests PRIVATE -O3 -Wall -Wextra)
+    target_link_libraries(learning_host_tests PRIVATE m)
+endif()
 if (MSVC)
     target_compile_options(voice_host_tests PRIVATE /O2 /W4)
 else()

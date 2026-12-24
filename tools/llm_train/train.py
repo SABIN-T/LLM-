@@ -24,7 +24,7 @@ from torch.utils.data import DataLoader, Dataset
 from tokenizers import Tokenizer
 from tqdm import tqdm
 
-from model import PRESETS, TinyLlama, TinyLlamaConfig
+from model import PRESETS, TinyLlama, TinyLlamaConfig, apply_nougat_anti_rep_perturbation
 
 
 class GroundedQaDataset(Dataset):
@@ -83,12 +83,13 @@ def preview_generations(model: TinyLlama, tokenizer: Tokenizer, device: torch.de
     eos_id = tokenizer.token_to_id("<|eos|>")
     tests = [
         (
-            "<|facts|>\n- The workshop Wi-Fi password is BlueTiger42.\n- My dog is named Cooper.\n"
-            "<|q|>What is the workshop wifi password?\n<|a|>"
+            "<|facts|>\n- The ground state energy of hydrogen is E_n = -13.6 / n^2 eV.\n"
+            "- Heisenberg uncertainty states Delta_x * Delta_p >= hbar / 2.\n"
+            "<|q|>[Level: Student] What is the ground state energy of hydrogen?\n<|a|>"
         ),
         (
-            "<|facts|>\n- The dentist appointment is scheduled for Thursday at 3 PM.\n"
-            "<|q|>What is the front gate security code?\n<|a|>"
+            "<|facts|>\n- Ohm's law states V = I * R at constant temperature.\n"
+            "<|q|>[Level: PhD] State the Euler-Lagrange equation for a scalar field.\n<|a|>"
         ),
     ]
     print("\n--- Validation Generation Samples ---")
@@ -116,25 +117,32 @@ def main() -> None:
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=6e-4)
     parser.add_argument("--weight_decay", type=float, default=0.05)
+    parser.add_argument("--anti_rep_prob", type=float, default=0.10, help="Nougat Sec. 5.4 token perturbation prob")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     tokenizer = Tokenizer.from_file(str(args.tokenizer))
 
-    cfg: TinyLlamaConfig = PRESETS[args.preset]
+    # Copy preset config instead of mutating global PRESETS dict
+    cfg: TinyLlamaConfig = TinyLlamaConfig(**PRESETS[args.preset].__dict__)
     cfg.vocab_size = tokenizer.get_vocab_size()
     model = TinyLlama(cfg).to(device)
 
     if args.init_from is not None and args.init_from.exists():
         ckpt = torch.load(args.init_from, map_location=device)
-        model.load_state_dict(ckpt["model_state_dict"])
+        model.load_state_dict(ckpt["model_state_dict"], strict=False)
         print(f"Loaded Stage 1 pretrained weights from {args.init_from}")
     elif args.init_from is not None:
         print(f"Notice: {args.init_from} not found; training from scratch.")
 
     n_params = model.num_parameters()
+    n_active = model.active_parameters()
+    est_tq_mb = (n_params * 10.0 / 32.0) / (1024.0 * 1024.0)
     est_q4_mb = (n_params * 18.0 / 32.0) / (1024.0 * 1024.0)
-    print(f"Model preset={args.preset} | params={n_params:,} | est Q4_0 flash={est_q4_mb:.2f} MB | device={device}")
+    print(
+        f"Model preset={args.preset} | total={n_params:,} | active={n_active:,} | "
+        f"est TQ1_58={est_tq_mb:.2f} MB | est Q4_H={est_q4_mb:.2f} MB | device={device}"
+    )
 
     train_ds = GroundedQaDataset(args.train_data, tokenizer, cfg.max_seq_len)
     val_ds = GroundedQaDataset(args.val_data, tokenizer, cfg.max_seq_len)
@@ -164,6 +172,8 @@ def main() -> None:
         pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{args.epochs}")
         for x, y in pbar:
             x, y = x.to(device), y.to(device)
+            if args.anti_rep_prob > 0.0:
+                x = apply_nougat_anti_rep_perturbation(x, y, cfg.vocab_size, prob=args.anti_rep_prob)
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 _, loss = model(x, y)

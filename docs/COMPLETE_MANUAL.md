@@ -318,3 +318,13 @@ For commercial/classroom deployment where physical chip-theft protection is also
 3. **Optional SPI MicroSD Module (up to 32 GB)** (`~32 KB` SRAM buffer) to hold 50+ full textbooks and hot-swap subject-specific `.tllm` weights.
 4. **Gzip-Compress `web/index.html`** (`332 KB -> ~75 KB` in Flash, served with `Content-Encoding: gzip`) for generous `factory` headroom if you expand the Web UI further.
 5. **Hard Limits NOT to Cross:** Do not exceed `14M Q4_0` weights or `256–384` token context; do not run VLMs or heavy neural TTS on ESP32-S3; keep Wi-Fi/LwIP buffers out of PSRAM.
+
+---
+
+## 10. 18-Paper Research Upgrade Suite
+
+This project now integrates techniques from 18 edge-AI / TinyML / VSA / LLM / SSM / on-device-training research papers — documented in full in [docs/RESEARCH_UPGRADES.md](RESEARCH_UPGRADES.md). Key additions:
+- **Cognitive VSA Engine (`components/hdc_memory/`):** Role-Filler Knowledge Graph, 2-hop reasoning, analogies, Episodic Context HV, and 4 KB Bloom OOK Gate.
+- **BitDistill + Cactus Quants + Oído v2 + te-comp (`components/tiny_llm/`, `tools/llm_train/`):** `TLLM v2`, `TQ1_58` 1.58-bit ternary (3.28 MB, 100% PSRAM-resident), `Q4_H` FWHT-32 (+7.95 dB SQNR on outliers), `SubLN`, Flash XIP mmap + ROM DCache preload, hybrid hot-weight PSRAM cache, lifetime-aliased buffers, INT4 KV cache, dual-row x-stationary PIE SIMD, deterministic LUT `fast_expf`, precomputed RoPE, and backprop-free rank-4 ZO-SGD adapter.
+- **MambaLite-Micro + Oído v2 Audio (`components/voice_io/`):** Pure-C fused selective SSM KWS (`~13.5 KB`), slow AGC + asymmetric 9/4.8 dB hysteresis VAD, blank-frame shortcut, and Kroko textbook contextual biasing.
+- **On-Device Continual Learning (`components/on_device_learning/`):** `< 6 KB` INT8 FQT + Tin-Tin + QAS + TinyTrain ProtoNet adaptive agent router + privacy-preserving classroom `FedAvg` export/merge (`POST /api/feedback`, `GET /api/learning/stats`, `GET /api/learning/export`, `POST /api/learning/fedavg`, `GET /api/kg`).

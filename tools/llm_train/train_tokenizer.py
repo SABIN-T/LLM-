@@ -70,10 +70,13 @@ def main() -> None:
         assert actual_id == expected_id, f"Expected {tok}={expected_id}, got {actual_id}"
 
     print(f"Saved {tokenizer.get_vocab_size()}-token BPE tokenizer to {args.out}")
-    sample = "<|facts|>\n- The workshop Wi-Fi password is BlueTiger42.\n<|q|>What is the wifi password?\n<|a|>The workshop Wi-Fi password is BlueTiger42."
+    sample = "<|facts|>\n- The ground state energy of the hydrogen atom is -13.6 eV.\n<|q|>[Level: Degree] What is the ground state energy of hydrogen?\n<|a|>The ground state energy of hydrogen is -13.6 eV."
     enc = tokenizer.encode(sample)
     print(f"Sample encoded ({len(enc.ids)} tokens): {enc.ids[:20]} ...")
     print(f"Round-trip decode: {tokenizer.decode(enc.ids, skip_special_tokens=False)}")
+    for term in ("Hamiltonian", "Lagrangian", "Schrodinger", "Maxwell", "Boltzmann", "eigenvalue", "commutator", "Zeeman"):
+        ids = tokenizer.encode(term).ids
+        print(f"  term {term:14s} -> {len(ids)} tokens: {ids}")
 
 
 if __name__ == "__main__":

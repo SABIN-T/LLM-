@@ -3,3 +3,12 @@ numpy>=1.24.0
 tokenizers>=0.15.0
 tqdm>=4.66.0
 datasets>=2.18.0
+beautifulsoup4>=4.12.0
+
+# Optional high-accuracy PDF/academic data extractors (pick by hardware):
+# Fast CPU/GPU layout + tables:
+#   pip install pymupdf>=1.24.0
+# Best general PDF -> Markdown/JSON/tables (GPU recommended, Apache-2.0, v2.2.1):
+#   pip install marker-pdf>=1.0.0
+# Best equation-heavy academic papers -> LaTeX Markdown (GPU recommended, MIT):
+#   pip install nougat-ocr>=0.1.17

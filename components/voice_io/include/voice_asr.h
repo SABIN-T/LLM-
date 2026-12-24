@@ -55,6 +55,15 @@ size_t voice_asr_finalize(VoiceAsr* asr, char* out_text, size_t out_cap);
 /** Return PSRAM/RAM bytes used by the ASR engine. */
 size_t voice_asr_ram_bytes(const VoiceAsr* asr);
 
+/**
+ * Kroko-style contextual biasing vocabulary (arXiv:2610.38739v1):
+ * stores up to 64 textbook domain terms and snaps near-miss ASR words
+ * (length >= 5, matching first char, edit distance <= 2) on finalize().
+ */
+void voice_asr_clear_context(VoiceAsr* asr);
+bool voice_asr_add_context_word(VoiceAsr* asr, const char* word);
+size_t voice_asr_context_count(const VoiceAsr* asr);
+
 /** Standalone helper to verify CTC greedy collapse logic in unit tests. */
 size_t voice_asr_ctc_collapse(const int32_t* class_ids,
                               size_t n_frames,

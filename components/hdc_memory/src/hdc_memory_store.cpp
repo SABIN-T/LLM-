@@ -152,8 +152,20 @@ bool HdcMemoryStore::init() {
     wal_total_records_ = valid_records;
     wal_tombstones_ = (valid_records > slots_.size()) ? (valid_records - slots_.size()) : 0;
     initialized_ = ok;
+    if (ok) {
+        rebuild_cognitive_indexes_locked();
+    }
     unlock();
     return ok;
+}
+
+void HdcMemoryStore::rebuild_cognitive_indexes_locked() {
+    kg_.clear();
+    bloom_.clear();
+    for (const auto& s : slots_) {
+        bloom_.add_text(s.text);
+        kg_.extract_and_add(s.id, s.text, encoder_);
+    }
 }
 
 bool HdcMemoryStore::add_fact(const std::string& id, const std::string& text) {
@@ -192,6 +204,7 @@ bool HdcMemoryStore::add_fact(const std::string& id, const std::string& text) {
         vectors_[idx] = hv;
         ++wal_total_records_;
         ++wal_tombstones_;
+        rebuild_cognitive_indexes_locked();
     } else {
         const size_t idx = slots_.size();
         vectors_[idx] = hv;
@@ -199,6 +212,8 @@ bool HdcMemoryStore::add_fact(const std::string& id, const std::string& text) {
         id_to_slot_[id] = idx;
         text_bytes_ += id.size() + text.size();
         ++wal_total_records_;
+        bloom_.add_text(text);
+        kg_.extract_and_add(id, text, encoder_);
     }
 
     maybe_auto_compact_locked();
@@ -243,6 +258,7 @@ bool HdcMemoryStore::delete_fact(const std::string& id) {
     ++wal_total_records_;
     wal_tombstones_ += 2;  // Both the deleted ADD and this DELETE record are now dead.
 
+    rebuild_cognitive_indexes_locked();
     maybe_auto_compact_locked();
     unlock();
     return true;
@@ -307,10 +323,58 @@ std::vector<QueryResult> HdcMemoryStore::query(const std::string& text, size_t k
 }
 
 std::vector<QueryResult> HdcMemoryStore::query_smart(const std::string& text, size_t k) const {
+    return query_smart_with_context(text, k, nullptr);
+}
+
+std::vector<QueryResult> HdcMemoryStore::query_smart_with_context(
+    const std::string& text, size_t k, const Hypervector2048* ctx_hv) const {
     if (k == 0) return {};
     // Stage 1: Fast 2,048-bit BSC Hamming retrieval (< 2 ms for 2,000 facts in PSRAM)
+    // When an episodic context HV is supplied, blend query (3x) + context (1x).
     const size_t pool_k = (k * 6 < 20) ? 20 : (k * 6);
-    auto candidates = query(text, pool_k);
+    std::vector<QueryResult> candidates;
+    if (ctx_hv) {
+        Hypervector2048 q_hv, blended_hv;
+        encoder_.encode(text, q_hv);
+        MajorityAccumulator acc;
+        acc.add(q_hv, 3);
+        acc.add(*ctx_hv, 1);
+        acc.finalize(blended_hv, q_hv);
+
+        lock();
+        const size_t n = slots_.size();
+        if (!initialized_ || n == 0) {
+            unlock();
+            return {};
+        }
+        const size_t top_k = (pool_k < n) ? pool_k : n;
+        struct Cand { size_t idx; uint16_t dist; };
+        std::vector<Cand> best;
+        best.reserve(top_k + 1);
+        for (size_t i = 0; i < n; ++i) {
+            const uint16_t d = hamming_distance(blended_hv, vectors_[i]);
+            if (best.size() < top_k || d < best.back().dist) {
+                Cand c{i, d};
+                auto pos = std::lower_bound(best.begin(), best.end(), c,
+                    [](const Cand& a, const Cand& b) { return a.dist < b.dist; });
+                best.insert(pos, c);
+                if (best.size() > top_k) best.pop_back();
+            }
+        }
+        candidates.reserve(best.size());
+        for (const auto& c : best) {
+            QueryResult qr;
+            qr.id                  = slots_[c.idx].id;
+            qr.text                = slots_[c.idx].text;
+            qr.hamming_distance    = c.dist;
+            qr.normalized_distance = normalized_hamming(c.dist);
+            qr.similarity          = hamming_to_similarity(c.dist);
+            candidates.push_back(std::move(qr));
+        }
+        unlock();
+    } else {
+        candidates = query(text, pool_k);
+    }
     if (candidates.size() <= 1) return candidates;
 
     auto to_lower_str = [](const std::string& s) {
@@ -572,6 +636,7 @@ bool HdcMemoryStore::compact() {
     if (ok) {
         wal_total_records_ = slots_.size();
         wal_tombstones_ = 0;
+        rebuild_cognitive_indexes_locked();
     }
     unlock();
     return ok;
@@ -589,6 +654,8 @@ bool HdcMemoryStore::clear() {
     text_bytes_ = 0;
     wal_total_records_ = 0;
     wal_tombstones_ = 0;
+    kg_.clear();
+    bloom_.clear();
     unlock();
     return ok;
 }
@@ -603,7 +670,9 @@ MemoryStats HdcMemoryStore::stats() const {
     // Estimate: vector pool + text bytes + slot vector structs + hash map buckets (~64 B/entry)
     st.total_ram_bytes = st.vector_bytes + st.text_bytes +
                          slots_.capacity() * sizeof(TextSlot) +
-                         id_to_slot_.size() * 64U + sizeof(HybridBscEncoder);
+                         id_to_slot_.size() * 64U + sizeof(HybridBscEncoder) +
+                         HdcBloomGate::ram_bytes() +
+                         kg_.triple_count() * sizeof(VsaTriple);
     st.wal_file_bytes  = storage_.file_size_bytes();
     st.wal_tombstones  = wal_tombstones_;
     unlock();

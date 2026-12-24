@@ -40,12 +40,15 @@ def clean_child_safe_english(text: str) -> str:
     return text
 
 
-def prepare_english_corpus(out_txt: Path, max_stories: int) -> bool:
-    """Stream clean child-safe stories from TinyStories without large disk downloads."""
+def prepare_english_corpus(out_txt: Path, max_stories: int, local_only: bool = False) -> bool:
+    """Use local corpus directly (zero external downloads in --local_only mode)."""
     out_txt.parent.mkdir(parents=True, exist_ok=True)
-    if out_txt.exists() and out_txt.stat().st_size > 200_000:
-        print(f"Using existing English corpus: {out_txt} ({out_txt.stat().st_size / 1e6:.2f} MB)")
+    if out_txt.exists() and out_txt.stat().st_size > 10_000:
+        print(f"Using local pre-training corpus: {out_txt} ({out_txt.stat().st_size / 1e6:.2f} MB)")
         return True
+    if local_only:
+        print(f"Error: --local_only set, but local corpus not found or too small: {out_txt}")
+        return False
 
     try:
         from datasets import load_dataset
@@ -73,19 +76,23 @@ def prepare_english_corpus(out_txt: Path, max_stories: int) -> bool:
         return False
 
 
-def build_token_stream(txt_path: Path, tokenizer: Tokenizer) -> torch.Tensor:
+def build_token_stream(txt_path: Path, tokenizer: Tokenizer, extra_txt: Path | None = None) -> torch.Tensor:
     bos_id = tokenizer.token_to_id("<|bos|>")
     eos_id = tokenizer.token_to_id("<|eos|>")
     ids: List[int] = []
-    with txt_path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            ids.append(bos_id)
-            ids.extend(tokenizer.encode(line).ids)
-            ids.append(eos_id)
-    print(f"Tokenized Stage 1 English corpus: {len(ids):,} tokens")
+    sources = [txt_path]
+    if extra_txt is not None and extra_txt.exists():
+        sources.append(extra_txt)
+    for src in sources:
+        with src.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                ids.append(bos_id)
+                ids.extend(tokenizer.encode(line).ids)
+                ids.append(eos_id)
+    print(f"Tokenized Stage 1 corpus ({len(sources)} source(s)): {len(ids):,} tokens")
     return torch.tensor(ids, dtype=torch.long)
 
 
@@ -93,16 +100,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Stage 1 real-English pre-training for ESP32-S3 TinyLlama.")
     parser.add_argument("--preset", choices=list(PRESETS.keys()), default="11m")
     parser.add_argument("--stories", type=int, default=15000)
-    parser.add_argument("--corpus", type=Path, default=Path("data/pretrain_english.txt"))
+    default_corpus = Path("data/pretrain_physics.txt")
+    if not default_corpus.exists():
+        default_corpus = Path("data/pretrain_english.txt")
+    parser.add_argument("--corpus", type=Path, default=default_corpus)
+    parser.add_argument("--extra_corpus", type=Path, default=None, help="Optional extracted_pretrain.txt from extract_training_data.py")
     parser.add_argument("--tokenizer", type=Path, default=Path("data/tokenizer.json"))
     parser.add_argument("--out", type=Path, default=Path("checkpoints/tinyllama_11m_pretrained.pt"))
     parser.add_argument("--steps", type=int, default=2000)
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=8e-4)
+    parser.add_argument("--local_only", action="store_true", help="Never download external datasets; require local corpus")
     parser.add_argument("--prepare_only", action="store_true")
     args = parser.parse_args()
 
-    ok = prepare_english_corpus(args.corpus, args.stories)
+    ok = prepare_english_corpus(args.corpus, args.stories, local_only=args.local_only)
     if args.prepare_only or not ok:
         return
 
@@ -112,9 +124,9 @@ def main() -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     tokenizer = Tokenizer.from_file(str(args.tokenizer))
-    token_stream = build_token_stream(args.corpus, tokenizer)
+    token_stream = build_token_stream(args.corpus, tokenizer, extra_txt=args.extra_corpus)
 
-    cfg: TinyLlamaConfig = PRESETS[args.preset]
+    cfg: TinyLlamaConfig = TinyLlamaConfig(**PRESETS[args.preset].__dict__)
     cfg.vocab_size = tokenizer.get_vocab_size()
     seq_len = cfg.max_seq_len
     if len(token_stream) < seq_len + 2:
@@ -122,7 +134,10 @@ def main() -> None:
         return
 
     model = TinyLlama(cfg).to(device)
-    print(f"Stage 1 Pre-Training: preset={args.preset} | params={model.num_parameters():,} | steps={args.steps} | device={device}")
+    print(
+        f"Stage 1 Pre-Training: preset={args.preset} | total={model.num_parameters():,} | "
+        f"active={model.active_parameters():,} | steps={args.steps} | device={device}"
+    )
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.05, betas=(0.9, 0.95))
     warmup = max(20, int(0.05 * args.steps))

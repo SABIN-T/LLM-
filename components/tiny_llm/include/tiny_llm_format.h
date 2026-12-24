@@ -9,10 +9,21 @@ extern "C" {
 
 #define TLLM_MAGIC          0x4D4C4C54U  /* "TLLM" little-endian */
 #define TLLM_VERSION        1U
+#define TLLM_VERSION_2      2U
+#define TLLM_VERSION_3      3U  /* MoE Expert-Pack + LEVER early-exit + MFlashKV pool */
 #define TLLM_QUANT_Q8_0     1U
 #define TLLM_QUANT_Q4_0     2U
+#define TLLM_QUANT_TQ1_58   3U  /* 1.58-bit ternary BitNet b1.58 (group_size=32, 10 B/block) */
+#define TLLM_QUANT_Q4_H     4U  /* Hadamard-rotated Cactus Quants Q4_0 (group_size=32, 18 B/block) */
 #define TLLM_GROUP_SIZE     32U
-#define TLLM_FLAG_TIED_EMB  (1U << 0)
+#define TLLM_FLAG_TIED_EMB     (1U << 0)
+#define TLLM_FLAG_SUBLN        (1U << 1)  /* BitDistill SubLN RMSNorm before wo & w2 */
+#define TLLM_FLAG_INT4_KV      (1U << 2)  /* te-comp INT4 KV cache enabled */
+#define TLLM_FLAG_MOE          (1U << 3)  /* SSD-LLaMA Sparse MoE contiguous Expert-Pack */
+#define TLLM_FLAG_LEVER_EXIT   (1U << 4)  /* LEVER self-speculative early-exit head */
+#define TLLM_FLAG_MFLASH_POOL  (1U << 5)  /* MFlashKV 4x Softmax Pool sparse KV indexer */
+#define TLLM_FLAG_QKNORM       (1U << 6)  /* Gemma-3 / Qwen3 per-head QK-Norm before RoPE */
+#define TLLM_FLAG_THINK_LOOP   (1U << 7)  /* Huginn-style recurrent latent-thinking loop */
 
 /* Fixed special token indices in the embedded tokenizer */
 #define TLLM_SPEC_PAD   0
@@ -23,8 +34,9 @@ extern "C" {
 #define TLLM_SPEC_A     5
 
 /* Quantized block sizes in bytes for group_size = 32 */
-#define TLLM_Q4_0_BLOCK_BYTES 18U  /* uint16 fp16 scale + 16 packed nibble bytes */
-#define TLLM_Q8_0_BLOCK_BYTES 34U  /* uint16 fp16 scale + 32 signed int8 bytes   */
+#define TLLM_TQ1_58_BLOCK_BYTES 10U /* uint16 fp16 absmean scale + 8 packed 2-bit trit bytes */
+#define TLLM_Q4_0_BLOCK_BYTES   18U /* uint16 fp16 scale + 16 packed nibble bytes */
+#define TLLM_Q8_0_BLOCK_BYTES   34U /* uint16 fp16 scale + 32 signed int8 bytes   */
 
 typedef struct {
     uint32_t magic;
@@ -48,6 +60,30 @@ typedef struct {
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(sizeof(TllmHeader) == 64, "TllmHeader must be exactly 64 bytes");
 #endif
+
+/* Optional 32-byte extension header immediately following TllmHeader in TLLM v3 files. */
+typedef struct {
+    uint32_t n_experts;          /* 0 if dense, >1 if Sparse MoE */
+    uint32_t n_experts_active;   /* top-k active experts per token */
+    uint32_t expert_hidden_dim;  /* FFN intermediate size per expert */
+    uint32_t early_exit_layer;   /* LEVER draft exit layer (0 = disabled) */
+    uint32_t kv_block_size;      /* MFlashKV block size in tokens (default 16) */
+    uint32_t kv_top_blocks;      /* MFlashKV top-k blocks kept alongside sink+local */
+    uint32_t expert_pack_bytes;  /* Contiguous (w1+w3+w2) bytes per (layer, expert) */
+    uint32_t think_config;       /* [3:0]=loops, [7:4]=start, [11:8]=end, [19:12]=softcap */
+} TllmMoeExtHeader;
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(TllmMoeExtHeader) == 32, "TllmMoeExtHeader must be exactly 32 bytes");
+#endif
+
+static inline uint32_t tllm_think_loops(uint32_t cfg) {
+    uint32_t v = cfg & 0xFU;
+    return v > 0U ? v : 1U;
+}
+static inline uint32_t tllm_think_start(uint32_t cfg) { return (cfg >> 4) & 0xFU; }
+static inline uint32_t tllm_think_end(uint32_t cfg)   { return (cfg >> 8) & 0xFU; }
+static inline float    tllm_logit_softcap(uint32_t cfg) { return (float)((cfg >> 12) & 0xFFU); }
 
 /* Bit-exact IEEE-754 binary16 -> binary32 conversion (no hardware FP16 required). */
 static inline float tllm_f16_to_f32(uint16_t h) {
@@ -84,7 +120,9 @@ static inline float tllm_f16_to_f32(uint16_t h) {
 }
 
 static inline size_t tllm_quant_block_bytes(uint32_t quant_type) {
-    return (quant_type == TLLM_QUANT_Q4_0) ? TLLM_Q4_0_BLOCK_BYTES : TLLM_Q8_0_BLOCK_BYTES;
+    if (quant_type == TLLM_QUANT_TQ1_58) return TLLM_TQ1_58_BLOCK_BYTES;
+    if (quant_type == TLLM_QUANT_Q4_0 || quant_type == TLLM_QUANT_Q4_H) return TLLM_Q4_0_BLOCK_BYTES;
+    return TLLM_Q8_0_BLOCK_BYTES;
 }
 
 static inline size_t tllm_quant_row_bytes(uint32_t cols, uint32_t quant_type) {

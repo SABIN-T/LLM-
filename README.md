@@ -12,15 +12,19 @@ A fully on-device, offline talking & texting AI study companion built for the **
    - 2,048-bit Binary Spatter Codes (BSC) hypervectors with SplitMix64 rematerialization (`0 KB` codebook RAM), hybrid word/stem/concept-synonym/bigram/UTF-8 character 3-gram encoding (English + Malayalam/Hindi/Tamil), and 2-stage HDC + BM25 word-connection reranking.
    - Contiguous 16-byte aligned PSRAM vector pool + crash-safe CRC32-framed LittleFS WAL persistence (`add_fact`, `delete_fact`, `query`, `query_smart`, `list_facts`).
 2. **Stage 2 — Quantized TinyLLM (`components/tiny_llm/` + `tools/llm_train/`)**
-   - `11m` TinyLlama (`dim=384, hidden=1024, 6 layers, GQA 6Q/2KV, vocab=4096, ctx=256`, `5.91 MB` Q4_0 in Flash) with single-pass batched GEMM prompt prefill, INT8 KV cache in PSRAM, and ESP32-S3 PIE 128-bit SIMD assembly (`ee.vmulas.s8.accx`).
-   - Also includes a `6m` PSRAM-resident fallback preset (`~3.4 MB`).
+   - Supports **`TLLM v1 / v2 / v3`** with boundary-maximizing presets strictly inside ESP32-S3 N16R8 limits:
+     - **`26m_moe_bitnet` (Recommended MoE):** `25.19M` total / `11.04M` active (`6x512` top-2 MoE, `SubLN` + `TQ1_58`, **`7.51 MB`** Flash, `4.47 MB` est. PSRAM, `ctx=512`).
+     - **`32m_moe_bitnet` (Max Capacity):** `32.27M` total / `11.04M` active (`8x512` top-2 MoE, `SubLN` + `TQ1_58`, **`9.62 MB`** Flash, `4.47 MB` est. PSRAM, `ctx=512`).
+     - **`16m_dense_bitnet` (100% PSRAM):** `16.54M` dense (`SubLN` + `TQ1_58`, **`4.93 MB`** — runs fully in Octal PSRAM).
+     - **`18m_moe` (`Q4_H`):** `18.10M` total / `11.03M` active (`4x512` top-2 MoE, **`9.71 MB`** Flash).
+     - Classic `6m`, `11m`, `11m_bitnet`, `14m`, `14m_bitnet`, `20m` presets remain fully supported.
+   - `TLLM v3` runtime features: **SSD-LLaMA** contiguous Expert-Pack layout + global LFU+LRU expert cache + prefill row-grouping, **LLM in a flash / HyPAIC** selective persistence (embeddings + attention pinned in PSRAM) & prefetch hints, **MFlashKV** 4x Softmax Pool sparse KV selection, **LEVER** self-speculative early-exit decoding with on-demand LM-head projection, and **Nougat** `VarWin_12` repetition loop guard.
+   - Multi-backend data extractor (`tools/llm_train/extract_training_data.py`): **Marker v2 -> Nougat -> PyMuPDF -> built-in** PDF/Markdown/HTML extractor emitting clean pretrain text, grounded Q&A JSONL (with 20% abstention & PII scrubbing), and Xerj-compatible cited index JSON.
 3. **Stage 3 — Dual-Core Offline Voice Layer (`components/voice_io/`)**
    - **Core 0:** I2S mic (`INMP441`) -> 512-pt FFT / 40-bin Mel / Adaptive VAD -> Offline Wake Word (`ESP-SR WakeNet9` or lightweight 19 KB Mel-template detector) -> Streaming INT8 Causal Conv-CTC ASR (`~150 KB`) -> Offline 3-Formant TTS tuned to an **unhurried, sweet Indian-English female voice (`214 Hz`, `1.13x` formant scale, `0.86` speed)** -> I2S speaker (`MAX98357A`).
    - **Core 1:** Dedicated TinyLLM inference engine.
-4. **Multi-Agent Talking Teacher, Solvers, Security & Offline Web View (`web/index.html` + `components/web_ui/`)**
-   - Hosted offline directly from ESP32-S3 Wi-Fi SoftAP (`ESP32S3-AI-Assistant`, `http://192.168.4.1`), USB Web Serial, or standalone Browser Preview.
-   - **5 Stateful Auto-Switching Mentor Agents** (*Daily Friend*, *Syllabus Strategist*, *Topic Mentor*, *Problem & What-If*, *Visual & Diagram*) + **Self-Spawning Specialist Micro-Agents** — all speaking in one **sweet Indian-English female voice** (`en-IN` Neerja/Heera priority, gentle `0.81–0.87` speed, emotional pauses, zero emojis).
-   - **Full Safe Math Calculator** (BODMAS `+ - * / ^ % sqrt`, natural language, percentages, areas), **Chemistry & Biology Logical/Scientific Solver** (molar mass, moles, pH, acid/base, osmosis, photosynthesis, respiration, mitosis/meiosis, DNA/RNA) with **Strict Scientific Domain Coherence Gate**, dynamic **`uploadedWordGraph`** for ANY external uploaded data, Digital + Scanned PDF Auto-OCR (`eng/mal/hin/tam`), exact `[p.N]` page indexing, and **4 Security + Under-20 Child-Safety Layers** (WPA2-PSK, Student Lock PIN `2026` + 5-try lockout, Hardware AES-256-CTR LittleFS WAL, Age-Appropriate Filter, Medical Boundary, Zero-PII Guard, Prompt-Injection Guard).
+4. **Pure Voice-Orb Full-Duplex Assistant UI (`web/index.html` + `components/web_ui/`)**
+   - Full-viewport audio-reactive Voice Orb (`~88 KB` single-file, zero text clutter, zero external CDNs, zero emojis) adapted from **NVIDIA PersonaPlex** (`arXiv:2602.06053`): continuous hands-free listening, instant acoustic/tap barge-in (`POST /api/interrupt`), hybrid voice + role conditioning (`POST /api/persona`), `BrowserTinyLlm` `TLLM v1/v2/v3+` with pinned KV prefix caching, spoken-math TTS verbalization, and a discreet top-right settings drawer for `.tllm`/PDF uploads, depth (`Student / Degree / PhD / Professor`), thinking loops, and ESP32-S3 Wi-Fi connection. The legacy full developer dashboard is archived at `web/studio.html`.
 
 ---
 
@@ -54,10 +58,10 @@ A fully on-device, offline talking & texting AI study companion built for the **
 ### 1. Try Immediately in Browser (No Hardware Needed)
 Open `web/index.html` in **Microsoft Edge** (best for `Microsoft Neerja Natural` Indian English voice) or Chrome.
 
-### 2. Train the 11M Q4_0 Talking Teacher on Free Google Colab (`80k` samples / `10` epochs)
-1. Click the **Open In Colab** badge above (or open `tools/llm_train/train_colab.ipynb` in Colab).
-2. Select **Runtime -> Change runtime type -> T4 GPU** and click **Run All** (`~25–30 min`).
-3. Download **`model_11m_q4.tllm`** (`~6.00 MB`) and **`asr_int8.vmod`** (`~150 KB`) into `tools/llm_train/build/` and `tools/voice_train/build/`.
+### 2. Train on Free Google Colab (ZERO Outside Data — 1-Zip Upload)
+1. Run `python tools\llm_train\add_personaplex_voice_style.py` locally to enrich your Physics dataset with PersonaPlex spoken dialogues and package **`tools/llm_train/data/colab_physics_data.zip`** (`~17.8 MB`).
+2. Click the **Open In Colab** badge above (or open `tools/llm_train/train_colab.ipynb`), select **Runtime -> Change runtime type -> T4 GPU**, and upload `colab_physics_data.zip` when prompted (zero external HuggingFace downloads needed!).
+3. Run all cells to train all 4 stages (`--local_only` Pretrain -> `<think>` + Spoken Persona SFT -> BitDistill `TQ1_58` -> SimPO RL), verify `<= 10.375 MB`, and download **`model_26m_think_moe_bitnet.tllm`** (or `32m_think_moe_bitnet`).
 
 ### 3. Build & Flash to ESP32-S3 N16R8 (ESP-IDF v5.3+ PowerShell)
 Plug USB-C data cable into the ESP32-S3 **`UART`** port, check its COM port in Device Manager (e.g. `COM5`), and run:
@@ -72,4 +76,4 @@ idf.py -p COM5 monitor
 ### 4. Connect Offline (Secured by Default)
 Join Wi-Fi **`ESP32S3-AI-Assistant`** (default WPA2-PSK password: **`esp32ai123`**), open **`http://192.168.4.1`**, and unlock with the default Student Lock PIN **`2026`** (5-attempt lockout, locked CORS, hardware AES-256-CTR encrypted LittleFS notes, and Student Safety + Prompt-Injection Guard enabled out of the box).
 
-See [docs/COMPLETE_MANUAL.md](docs/COMPLETE_MANUAL.md) for the complete project, security, and future-use reference manual, [docs/architecture.md](docs/architecture.md), and [docs/benchmark_plan.md](docs/benchmark_plan.md).
+See [docs/COMPLETE_MANUAL.md](docs/COMPLETE_MANUAL.md) for the complete project, security, and future-use reference manual, [docs/RESEARCH_UPGRADES.md](docs/RESEARCH_UPGRADES.md) for the **24-paper research upgrade suite** (26M/32M Sparse MoE BitNet `TLLM v3`, Marker v2 / Nougat / Xerj data extractor, LEVER self-speculation, MFlashKV sparse KV pool, Cactus Quants `Q4_H` FWHT, Oído v2 XIP DCache preload, MambaLite-Micro SSM, VSA Knowledge Graph, FQT/Tin-Tin/ProtoNet/ZO-SGD on-device learning & FedAvg), [docs/architecture.md](docs/architecture.md), and [docs/benchmark_plan.md](docs/benchmark_plan.md).

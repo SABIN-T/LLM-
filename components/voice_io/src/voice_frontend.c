@@ -28,11 +28,14 @@ struct VoiceFrontend {
     MelFilter mel_filters[VOICE_NUM_MEL_BINS];
     float*    mel_weight_arena;
 
-    /* Adaptive energy VAD state */
+    /* Adaptive energy VAD + Oido v2 slow AGC & asymmetric noise-floor hysteresis (9/4.8 dB) */
+    float     agc_gain;
     float     noise_floor_db;
+    float     last_rms_db;
     bool      vad_in_speech;
     uint16_t  speech_frames;
     uint16_t  silence_frames;
+    uint16_t  barge_in_frames;
 };
 
 static float hz_to_mel(float hz) {
@@ -153,6 +156,7 @@ VoiceFrontend* voice_frontend_create(void) {
         wptr += vf->mel_filters[m].num_bins;
     }
 
+    vf->agc_gain       = 1.0f;
     vf->noise_floor_db = -55.0f;
     voice_frontend_reset_vad(vf);
     return vf;
@@ -166,9 +170,10 @@ void voice_frontend_destroy(VoiceFrontend* vf) {
 
 void voice_frontend_reset_vad(VoiceFrontend* vf) {
     if (!vf) return;
-    vf->vad_in_speech  = false;
-    vf->speech_frames  = 0;
-    vf->silence_frames = 0;
+    vf->vad_in_speech   = false;
+    vf->speech_frames   = 0;
+    vf->silence_frames  = 0;
+    vf->barge_in_frames = 0;
 }
 
 VoiceVadState voice_frontend_process_hop(VoiceFrontend* vf,
@@ -176,13 +181,29 @@ VoiceVadState voice_frontend_process_hop(VoiceFrontend* vf,
                                          float* out_mel40) {
     if (!vf || !pcm_160 || !out_mel40) return VAD_SILENCE;
 
-    /* 1. Shift 25 ms sliding window by 10 ms hop and apply pre-emphasis (0.97) */
+    /* 1. Shift 25 ms sliding window by 10 ms hop, apply slow AGC + pre-emphasis (0.97) */
     const int keep = VOICE_FRAME_WIN_SAMPLES - VOICE_FRAME_HOP_SAMPLES; /* 240 */
     memmove(vf->ring_pcm, vf->ring_pcm + VOICE_FRAME_HOP_SAMPLES, (size_t)keep * sizeof(float));
 
+    float frame_energy_raw = 0.0f;
+    for (int i = 0; i < VOICE_FRAME_HOP_SAMPLES; ++i) {
+        const float xr = (float)pcm_160[i] * (1.0f / 32768.0f);
+        frame_energy_raw += xr * xr;
+    }
+    const float rms_raw = sqrtf(frame_energy_raw / (float)VOICE_FRAME_HOP_SAMPLES + 1e-10f);
+    /* Slow AGC gently pulls quiet classroom speech toward 0.12 RMS without boosting silence */
+    if (rms_raw > 0.008f) {
+        float target_g = 0.12f / rms_raw;
+        if (target_g < 0.5f) target_g = 0.5f;
+        if (target_g > 4.0f) target_g = 4.0f;
+        vf->agc_gain = 0.96f * vf->agc_gain + 0.04f * target_g;
+    }
+
     float frame_energy = 0.0f;
     for (int i = 0; i < VOICE_FRAME_HOP_SAMPLES; ++i) {
-        const float x = (float)pcm_160[i] * (1.0f / 32768.0f);
+        float x = (float)pcm_160[i] * (1.0f / 32768.0f) * vf->agc_gain;
+        if (x > 1.0f)  x = 1.0f;
+        if (x < -1.0f) x = -1.0f;
         frame_energy += x * x;
         const float pe = x - 0.97f * vf->prev_sample;
         vf->prev_sample = x;
@@ -208,12 +229,17 @@ VoiceVadState voice_frontend_process_hop(VoiceFrontend* vf,
         out_mel40[m] = logf(acc + 1e-6f);
     }
 
-    /* 4. Adaptive Noise-Floor VAD (End-of-Speech after 300 ms = 30 silent hops) */
+    /* 4. Oido v2 Asymmetric Noise-Floor VAD (9.0 dB onset / 4.8 dB hold hysteresis) */
     const float rms_db = 10.0f * log10f(frame_energy / (float)VOICE_FRAME_HOP_SAMPLES + 1e-10f);
-    const float speech_thresh_db = (vf->noise_floor_db + 11.0f > -40.0f)
-                                       ? (vf->noise_floor_db + 11.0f)
-                                       : -40.0f;
-    const bool is_voiced = (rms_db > speech_thresh_db);
+    vf->last_rms_db = rms_db;
+    const float onset_thresh_db = (vf->noise_floor_db + 9.0f > -44.0f)
+                                      ? (vf->noise_floor_db + 9.0f)
+                                      : -44.0f;
+    const float hold_thresh_db  = (vf->noise_floor_db + 4.8f > -48.0f)
+                                      ? (vf->noise_floor_db + 4.8f)
+                                      : -48.0f;
+    const bool is_voiced = vf->vad_in_speech ? (rms_db > hold_thresh_db)
+                                             : (rms_db > onset_thresh_db);
 
     if (!vf->vad_in_speech) {
         if (is_voiced) {
@@ -225,8 +251,9 @@ VoiceVadState voice_frontend_process_hop(VoiceFrontend* vf,
             }
         } else {
             vf->speech_frames = 0;
-            /* Track background noise floor slowly */
-            vf->noise_floor_db = 0.98f * vf->noise_floor_db + 0.02f * rms_db;
+            /* Asymmetric tracker: falls quickly (0.15) to quiet ambient, rises slowly (0.008) */
+            const float alpha = (rms_db < vf->noise_floor_db) ? 0.15f : 0.008f;
+            vf->noise_floor_db = (1.0f - alpha) * vf->noise_floor_db + alpha * rms_db;
             if (vf->noise_floor_db < -65.0f) vf->noise_floor_db = -65.0f;
             if (vf->noise_floor_db > -25.0f) vf->noise_floor_db = -25.0f;
         }
@@ -247,4 +274,36 @@ VoiceVadState voice_frontend_process_hop(VoiceFrontend* vf,
         return VAD_SPEECH_END;
     }
     return VAD_SPEECH_ACTIVE;
+}
+
+float voice_frontend_last_rms_db(const VoiceFrontend* vf) {
+    return vf ? vf->last_rms_db : -90.0f;
+}
+
+bool voice_frontend_check_barge_in(VoiceFrontend* vf,
+                                   const int16_t* pcm_160,
+                                   float speaker_rms_db) {
+    if (!vf || !pcm_160) return false;
+    float energy = 0.0f;
+    for (int i = 0; i < VOICE_FRAME_HOP_SAMPLES; ++i) {
+        const float x = (float)pcm_160[i] * (1.0f / 32768.0f);
+        energy += x * x;
+    }
+    const float mic_db = 10.0f * log10f(energy / (float)VOICE_FRAME_HOP_SAMPLES + 1e-10f);
+    vf->last_rms_db = mic_db;
+    const float floor_margin = vf->noise_floor_db + 15.0f;
+    const float echo_margin  = speaker_rms_db + 6.0f;
+    float thresh_db = (floor_margin > echo_margin) ? floor_margin : echo_margin;
+    if (thresh_db < -26.0f) thresh_db = -26.0f;
+
+    if (mic_db > thresh_db) {
+        vf->barge_in_frames++;
+        if (vf->barge_in_frames >= 6U) {  /* 60 ms sustained user voice */
+            vf->barge_in_frames = 0U;
+            return true;
+        }
+    } else {
+        vf->barge_in_frames = 0U;
+    }
+    return false;
 }

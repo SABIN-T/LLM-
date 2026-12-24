@@ -576,12 +576,47 @@ def main() -> None:
     parser.add_argument("--train_samples", type=int, default=40000)
     parser.add_argument("--val_samples", type=int, default=2000)
     parser.add_argument("--abstention_rate", type=float, default=0.20)
+    parser.add_argument("--merge_extracted", type=Path, default=None, help="Optional extracted_qa.jsonl from extract_training_data.py")
+    parser.add_argument("--extracted_weight", type=int, default=1, help="Repeat factor for extracted real textbook/paper Q&A")
+    parser.add_argument("--physics_only", action="store_true", help="Purge all toy demo data (wifi/dog/dentist/flights) and use pure Physics corpus")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    train_data = generate_examples(args.train_samples, args.seed, args.abstention_rate)
-    val_data = generate_examples(args.val_samples, args.seed + 1000, args.abstention_rate)
+    use_physics_only = args.physics_only or (
+        args.merge_extracted is not None and "physics" in str(args.merge_extracted).lower()
+    )
+    if use_physics_only:
+        train_data: List[dict] = []
+        val_data: List[dict] = []
+        print("Physics-only mode enabled: all toy demo facts (BlueTiger42/Cooper/dentist/flights) excluded.")
+    else:
+        train_data = generate_examples(args.train_samples, args.seed, args.abstention_rate)
+        val_data = generate_examples(args.val_samples, args.seed + 1000, args.abstention_rate)
+
+    if args.merge_extracted is not None and args.merge_extracted.exists():
+        ext_rows: List[dict] = []
+        with args.merge_extracted.open("r", encoding="utf-8") as ef:
+            for line in ef:
+                line = line.strip()
+                if not line:
+                    continue
+                row = json.loads(line)
+                if "prompt" in row and "answer" in row:
+                    ext_rows.append(row)
+        if ext_rows:
+            rng = random.Random(args.seed + 77)
+            rng.shuffle(ext_rows)
+            n_val_ext = max(1, int(len(ext_rows) * 0.05))
+            ext_val = ext_rows[:n_val_ext]
+            ext_train = ext_rows[n_val_ext:] * max(1, args.extracted_weight)
+            train_data.extend(ext_train)
+            val_data.extend(ext_val)
+            rng.shuffle(train_data)
+            print(
+                f"Merged extracted corpus: +{len(ext_train)} train / +{len(ext_val)} val "
+                f"from {args.merge_extracted}"
+            )
 
     train_path = args.out_dir / "train.jsonl"
     val_path = args.out_dir / "val.jsonl"
@@ -596,8 +631,9 @@ def main() -> None:
 
     print(f"Wrote {len(train_data)} train examples -> {train_path}")
     print(f"Wrote {len(val_data)} val examples   -> {val_path}")
-    print("\nSample training example:")
-    print(train_data[0]["prompt"] + train_data[0]["answer"] + "<|eos|>")
+    if train_data:
+        print("\nSample training example:")
+        print(train_data[0]["prompt"] + train_data[0]["answer"] + "<|eos|>")
 
 
 if __name__ == "__main__":

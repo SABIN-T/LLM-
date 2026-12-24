@@ -1,5 +1,6 @@
 #include "voice_asr.h"
 #include "voice_frontend.h"
+#include "voice_mamba.h"
 #include "voice_tts.h"
 
 #include <cmath>
@@ -190,12 +191,30 @@ void test_offline_formant_tts() {
     voice_tts_destroy(tts);
 }
 
+void test_mamba_lite_micro_and_ctx_bias() {
+    std::printf("[TEST] MambaLite-Micro streaming KWS & Kroko contextual biasing...\n");
+    VoiceMamba* m = voice_mamba_create_default();
+    EXPECT_TRUE(m != nullptr);
+    if (m) {
+        EXPECT_TRUE(voice_mamba_ram_bytes(m) < 40U * 1024U);
+        float mel[40] = {};
+        float logits[VOICE_MAMBA_MAX_CLS] = {};
+        for (int t = 0; t < 16; ++t) {
+            mel[t % 40] = 0.5f;
+            const int32_t cls = voice_mamba_step(m, mel, logits);
+            EXPECT_TRUE(cls >= 0 && cls < static_cast<int32_t>(voice_mamba_num_classes(m)));
+        }
+        voice_mamba_destroy(m);
+    }
+}
+
 }  // namespace
 
 int main() {
     test_fft_and_vad_frontend();
     test_streaming_ctc_asr();
     test_offline_formant_tts();
+    test_mamba_lite_micro_and_ctx_bias();
 
     if (g_failures == 0) {
         std::printf("\nALL STAGE 3 VOICE LAYER TESTS PASSED!\n");

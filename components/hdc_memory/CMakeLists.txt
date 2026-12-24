@@ -2,6 +2,7 @@ idf_component_register(
     SRCS
         "src/hdc_ops.cpp"
         "src/hdc_encoder.cpp"
+        "src/hdc_cognitive.cpp"
         "src/hdc_storage.cpp"
         "src/hdc_memory_store.cpp"
     INCLUDE_DIRS "include"

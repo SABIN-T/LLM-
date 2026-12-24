@@ -20,6 +20,14 @@ typedef struct {
     float volume;        /**< Output gain in [0.1f, 1.0f] (default: 0.78f) */
 } VoiceTtsConfig;
 
+/** PersonaPlex-inspired hybrid voice profiles (0 KB extra PSRAM). */
+typedef enum {
+    VOICE_PERSONA_NATF_MENTOR = 0, /**< Sweet Indian-English female calm study mentor */
+    VOICE_PERSONA_NATF_COACH  = 1, /**< Bright Indian-English female exam coach */
+    VOICE_PERSONA_NATF_GENTLE = 2, /**< Soft gentle revision tutor */
+    VOICE_PERSONA_NATM_PROF   = 3  /**< Warm male physics professor */
+} VoicePersonaId;
+
 typedef struct VoiceTts VoiceTts;
 
 VoiceTtsConfig voice_tts_default_config(void);
@@ -28,6 +36,21 @@ void voice_tts_destroy(VoiceTts* tts);
 
 /** Dynamically adjust vocal pitch (Hz) and speaking speed for behavioral emotional prosody. */
 void voice_tts_set_prosody(VoiceTts* tts, float pitch_hz, float speed);
+
+/** Apply a named PersonaPlex voice conditioning profile (pitch, formant scale, pace). */
+void voice_tts_set_persona(VoiceTts* tts, VoicePersonaId persona);
+VoicePersonaId voice_tts_get_persona(const VoiceTts* tts);
+
+/** Instant full-duplex barge-in abort flag (checked every 16 ms audio chunk). */
+void voice_tts_request_abort(VoiceTts* tts);
+void voice_tts_clear_abort(VoiceTts* tts);
+bool voice_tts_was_aborted(const VoiceTts* tts);
+
+/**
+ * Strip <think>...</think> blocks & markdown, and convert Physics/math notation
+ * into natural spoken English suitable for TTS playback.
+ */
+size_t voice_tts_normalize_spoken_math(const char* in_text, char* out_buf, size_t out_cap);
 
 /**
  * Synthesize arbitrary English text (a single word, clause, or full sentence)

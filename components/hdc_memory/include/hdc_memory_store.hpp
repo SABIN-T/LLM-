@@ -1,5 +1,6 @@
 #pragma once
 
+#include "hdc_cognitive.hpp"
 #include "hdc_encoder.hpp"
 #include "hdc_storage.hpp"
 #include "hdc_types.hpp"
@@ -52,6 +53,19 @@ public:
     /// clear definitions & declarative explanations over homework questions or worked math.
     std::vector<QueryResult> query_smart(const std::string& text, size_t k) const;
 
+    /// Context-aware smart retrieval blending an optional episodic context HV into Stage 1.
+    std::vector<QueryResult> query_smart_with_context(const std::string& text,
+                                                      size_t k,
+                                                      const Hypervector2048* ctx_hv) const;
+
+    /// Fast O(1) 4 KB Bloom-filter coverage ratio [0.0, 1.0] for Out-of-Knowledge gating.
+    float query_coverage(const std::string& query) const noexcept {
+        return bloom_.coverage_ratio(query);
+    }
+
+    /// Access the role-filler VSA Knowledge Graph built over stored facts.
+    const VsaKnowledgeGraph& knowledge_graph() const noexcept { return kg_; }
+
     /// Return all active facts currently stored in memory.
     std::vector<FactInfo> list_facts() const;
 
@@ -85,6 +99,10 @@ private:
     StoreConfig config_;
     HybridBscEncoder encoder_;
     WalStorage storage_;
+    VsaKnowledgeGraph kg_;
+    HdcBloomGate bloom_;
+
+    void rebuild_cognitive_indexes_locked();
 
     bool initialized_ = false;
     Hypervector2048* vectors_ = nullptr;      ///< PSRAM-allocated contiguous array [max_facts]

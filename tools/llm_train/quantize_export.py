@@ -27,9 +27,125 @@ from model import TinyLlamaConfig
 
 TLLM_MAGIC = 0x4D4C4C54  # "TLLM"
 TLLM_VERSION = 1
+TLLM_VERSION_2 = 2
+TLLM_VERSION_3 = 3
 QUANT_Q8_0 = 1
 QUANT_Q4_0 = 2
+QUANT_TQ1_58 = 3
+QUANT_Q4_H = 4
 GROUP_SIZE = 32
+FLAG_TIED_EMB = 1 << 0
+FLAG_SUBLN = 1 << 1
+FLAG_INT4_KV = 1 << 2
+FLAG_MOE = 1 << 3
+FLAG_LEVER_EXIT = 1 << 4
+FLAG_MFLASH_POOL = 1 << 5
+FLAG_QKNORM = 1 << 6
+FLAG_THINK_LOOP = 1 << 7
+
+
+def pack_think_config(loops: int, start: int, end: int, softcap_int: int) -> int:
+    """Pack latent-thinking & Gemma-3 softcap config into 32-bit TllmMoeExtHeader.think_config."""
+    return (
+        (max(1, int(loops)) & 0xF)
+        | ((max(0, int(start)) & 0xF) << 4)
+        | ((max(0, int(end)) & 0xF) << 8)
+        | ((max(0, min(255, int(round(softcap_int)))) & 0xFF) << 12)
+    )
+
+
+def fwht_32_groups(w: np.ndarray) -> np.ndarray:
+    """Orthonormal 32-point Fast Walsh-Hadamard Transform per group (Cactus Quants, 2610.38739v1)."""
+    orig_shape = w.shape
+    v = w.astype(np.float32).reshape(-1, 32).copy()
+    step = 1
+    while step < 32:
+        stride = step * 2
+        for i in range(0, 32, stride):
+            a = v[:, i : i + step].copy()
+            b = v[:, i + step : i + stride].copy()
+            v[:, i : i + step] = a + b
+            v[:, i + step : i + stride] = a - b
+        step = stride
+    v *= np.float32(1.0 / np.sqrt(32.0))
+    return v.reshape(orig_shape)
+
+
+def _metrics_db(orig: np.ndarray, recon: np.ndarray) -> Tuple[float, float, float]:
+    diff = orig.astype(np.float32) - recon.astype(np.float32)
+    rmse = float(np.sqrt(np.mean(diff * diff)))
+    max_err = float(np.max(np.abs(diff)))
+    sig_pow = float(np.sum(orig.astype(np.float32) ** 2)) + 1e-12
+    err_pow = float(np.sum(diff * diff)) + 1e-12
+    sqnr_db = float(10.0 * np.log10(sig_pow / err_pow))
+    return sqnr_db, rmse, max_err
+
+
+def quantize_tq1_58_matrix(w: np.ndarray, group_size: int = GROUP_SIZE) -> Tuple[bytes, float, float, float]:
+    """
+    BitNet b1.58 ternary quantization (group_size=32, 10 bytes/block = 2.5 bits/weight packed):
+      uint16 scale_f16 (absmean scale per 32-element group)
+      uint8  trits[8]  (4 x 2-bit codes per byte: 0->-1, 1->0, 2->+1)
+    """
+    _, cols = w.shape
+    assert cols % group_size == 0
+    w32 = w.astype(np.float32).reshape(-1, group_size)
+    scales_f16 = np.mean(np.abs(w32), axis=1).astype(np.float16)
+    scales_f32 = scales_f16.astype(np.float32)
+    inv_scale = np.where(scales_f32 > 0.0, 1.0 / scales_f32, 0.0)[:, None]
+    q = np.clip(np.round(w32 * inv_scale), -1, 1).astype(np.int8)
+
+    recon = q.astype(np.float32) * scales_f32[:, None]
+    sqnr_db, rmse, max_err = _metrics_db(w32, recon)
+
+    u = (q + 1).astype(np.uint8)  # {0, 1, 2}
+    packed = (
+        (u[:, 0::4] & 0x03)
+        | ((u[:, 1::4] & 0x03) << 2)
+        | ((u[:, 2::4] & 0x03) << 4)
+        | ((u[:, 3::4] & 0x03) << 6)
+    )
+    scale_bytes = scales_f16.view(np.uint16).astype("<u2").view(np.uint8).reshape(-1, 2)
+    combined = np.concatenate([scale_bytes, packed], axis=1)  # [N_blocks, 10]
+    return combined.tobytes(), sqnr_db, rmse, max_err
+
+
+def quantize_q4_h_matrix(w: np.ndarray, group_size: int = GROUP_SIZE) -> Tuple[bytes, float, float, float]:
+    """
+    Hadamard-rotated Q4_0 with optimal group-norm clipping search (Cactus Quants, 2610.38739v1).
+    Spreads weight outliers across all 32 entries via orthonormal FWHT-32 before quantization.
+    """
+    _, cols = w.shape
+    assert cols % group_size == 0
+    w_rot = fwht_32_groups(w).reshape(-1, group_size)
+    max_abs = np.max(np.abs(w_rot), axis=1)
+
+    # Search clipping multipliers [0.85, 0.90, 0.95, 1.00, 1.05] per group to minimize MSE
+    best_err = np.full(w_rot.shape[0], np.inf, dtype=np.float32)
+    best_scales_f16 = (max_abs / 7.0).astype(np.float16)
+    best_q = np.zeros_like(w_rot, dtype=np.int8)
+
+    for mult in (0.85, 0.90, 0.95, 1.00, 1.05):
+        s_f16 = ((max_abs * mult) / 7.0).astype(np.float16)
+        s_f32 = s_f16.astype(np.float32)
+        inv_s = np.where(s_f32 > 0.0, 1.0 / s_f32, 0.0)[:, None]
+        q_try = np.clip(np.round(w_rot * inv_s), -8, 7).astype(np.int8)
+        r_try = q_try.astype(np.float32) * s_f32[:, None]
+        err = np.sum((w_rot - r_try) ** 2, axis=1)
+        better = err < best_err
+        best_err[better] = err[better]
+        best_scales_f16[better] = s_f16[better]
+        best_q[better] = q_try[better]
+
+    recon_rot = best_q.astype(np.float32) * best_scales_f16.astype(np.float32)[:, None]
+    recon = fwht_32_groups(recon_rot.reshape(w.shape))
+    sqnr_db, rmse, max_err = _metrics_db(w, recon)
+
+    q_u8 = (best_q.astype(np.int16) + 8).astype(np.uint8)
+    packed_nibbles = (q_u8[:, 0::2] & 0x0F) | ((q_u8[:, 1::2] & 0x0F) << 4)
+    scale_bytes = best_scales_f16.view(np.uint16).astype("<u2").view(np.uint8).reshape(-1, 2)
+    combined = np.concatenate([scale_bytes, packed_nibbles], axis=1)  # [N_blocks, 18]
+    return combined.tobytes(), sqnr_db, rmse, max_err
 
 
 def quantize_q4_0_matrix(w: np.ndarray, group_size: int = GROUP_SIZE) -> Tuple[bytes, float]:
@@ -142,31 +258,69 @@ def serialize_tokenizer(tokenizer_json_path: Path, vocab_size: int) -> bytes:
     return bytes(out)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Quantize and export TinyLlama to .tllm binary.")
-    parser.add_argument("--checkpoint", type=Path, required=True)
-    parser.add_argument("--tokenizer", type=Path, required=True)
-    parser.add_argument("--quant", choices=["q4_0", "q8_0"], default="q4_0")
-    parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args()
+def _row_bytes(cols: int, quant_type: int) -> int:
+    blk = 10 if quant_type == QUANT_TQ1_58 else (18 if quant_type in (QUANT_Q4_0, QUANT_Q4_H) else 34)
+    return (cols // GROUP_SIZE) * blk
 
-    ckpt = torch.load(args.checkpoint, map_location="cpu")
-    cfg = TinyLlamaConfig(**ckpt["config"])
-    sd = ckpt["model_state_dict"]
 
-    quant_type = QUANT_Q4_0 if args.quant == "q4_0" else QUANT_Q8_0
-    quant_fn = quantize_q4_0_matrix if args.quant == "q4_0" else quantize_q8_0_matrix
+def export_tllm(
+    cfg: TinyLlamaConfig,
+    sd: dict,
+    tok_blob: bytes,
+    quant_name: str,
+    out_path: Path,
+    min_snr_db: float = 12.0,
+) -> dict:
+    """Export a TinyLlama checkpoint as a TLLM v1, v2, or v3 (MoE/LEVER/MFlashKV) binary."""
+    quant_map = {
+        "q4_0": QUANT_Q4_0,
+        "q8_0": QUANT_Q8_0,
+        "tq1_58": QUANT_TQ1_58,
+        "q4_h": QUANT_Q4_H,
+    }
+    quant_type = quant_map[quant_name]
 
-    tok_blob = serialize_tokenizer(args.tokenizer, cfg.vocab_size)
+    def quant_matrix(mat: np.ndarray) -> Tuple[bytes, float, float, float]:
+        if quant_name == "tq1_58":
+            return quantize_tq1_58_matrix(mat)
+        if quant_name == "q4_h":
+            return quantize_q4_h_matrix(mat)
+        if quant_name == "q4_0":
+            b, snr = quantize_q4_0_matrix(mat)
+            return b, snr, 0.0, 0.0
+        b, snr = quantize_q8_0_matrix(mat)
+        return b, snr, 0.0, 0.0
+
     tokenizer_offset = 64
     weights_offset = tokenizer_offset + len(tok_blob)
     assert weights_offset % 16 == 0
 
-    flags = 1 if cfg.tied_embeddings else 0
+    is_moe = cfg.n_experts > 1
+    has_lever = 0 < cfg.early_exit_layer < cfg.n_layers
+    has_mflash = bool(cfg.use_mflash_pool)
+    has_qknorm = bool(getattr(cfg, "use_qk_norm", False))
+    think_loops = int(getattr(cfg, "think_loops", 1))
+    think_start = int(getattr(cfg, "think_start", 0))
+    think_end = int(getattr(cfg, "think_end", 0))
+    softcap = float(getattr(cfg, "logit_softcap", 0.0))
+    has_think_loop = think_loops > 1 and 0 <= think_start < think_end <= cfg.n_layers
+    use_v3 = bool(is_moe or has_lever or has_mflash or has_qknorm or has_think_loop or softcap > 0.0)
+    use_v2 = bool((not use_v3) and (cfg.use_subln or quant_name in ("tq1_58", "q4_h")))
+    version = TLLM_VERSION_3 if use_v3 else (TLLM_VERSION_2 if use_v2 else TLLM_VERSION)
+
+    flags = (
+        (FLAG_TIED_EMB if cfg.tied_embeddings else 0)
+        | (FLAG_SUBLN if cfg.use_subln else 0)
+        | (FLAG_MOE if is_moe else 0)
+        | (FLAG_LEVER_EXIT if has_lever else 0)
+        | (FLAG_MFLASH_POOL if has_mflash else 0)
+        | (FLAG_QKNORM if has_qknorm else 0)
+        | (FLAG_THINK_LOOP if has_think_loop else 0)
+    )
     header = struct.pack(
         "<12Iff2I",
         TLLM_MAGIC,
-        TLLM_VERSION,
+        version,
         quant_type,
         GROUP_SIZE,
         cfg.dim,
@@ -184,50 +338,230 @@ def main() -> None:
     )
     assert len(header) == 64
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     sqnrs: List[float] = []
+    warnings = 0
+    hot_zone_bytes = 0
+    cold_zone_bytes = 0
+    expert_pack_bytes = 0
+    kv_dim = cfg.n_kv_heads * cfg.head_dim
 
-    with args.out.open("wb") as f:
+    def _to_np(key: str) -> np.ndarray:
+        t = sd[key]
+        return t.detach().float().cpu().numpy() if isinstance(t, torch.Tensor) else np.asarray(t, dtype=np.float32)
+
+    with out_path.open("wb") as f:
         f.write(header)
         f.write(tok_blob)
 
+        if use_v3:
+            row_d = _row_bytes(cfg.dim, quant_type)
+            row_eh = _row_bytes(cfg.expert_hidden_dim, quant_type)
+            if is_moe:
+                expert_pack_bytes = (cfg.expert_hidden_dim * row_d * 2) + (cfg.dim * row_eh)
+            think_cfg_u32 = pack_think_config(
+                think_loops if has_think_loop else 1,
+                think_start if has_think_loop else 0,
+                think_end if has_think_loop else 0,
+                int(round(softcap)) if softcap > 0.0 else 0,
+            )
+            ext_hdr = struct.pack(
+                "<8I",
+                cfg.n_experts if is_moe else 0,
+                cfg.n_experts_active if is_moe else 0,
+                cfg.expert_hidden_dim if is_moe else 0,
+                cfg.early_exit_layer if has_lever else 0,
+                cfg.kv_block_size,
+                cfg.kv_top_blocks,
+                expert_pack_bytes,
+                think_cfg_u32,
+            )
+            assert len(ext_hdr) == 32
+            f.write(ext_hdr)
+
         # 1. FP32 RMSNorm weights
         for l in range(cfg.n_layers):
-            f.write(sd[f"layers.{l}.rms_att.weight"].float().numpy().astype("<f4").tobytes())
-            f.write(sd[f"layers.{l}.rms_ffn.weight"].float().numpy().astype("<f4").tobytes())
-        f.write(sd["rms_final.weight"].float().numpy().astype("<f4").tobytes())
+            f.write(_to_np(f"layers.{l}.rms_att.weight").astype("<f4").tobytes())
+            f.write(_to_np(f"layers.{l}.rms_ffn.weight").astype("<f4").tobytes())
+        f.write(_to_np("rms_final.weight").astype("<f4").tobytes())
 
-        # 2. Quantized token embeddings
-        q_bytes, sqnr = quant_fn(sd["tok_embeddings.weight"].numpy())
-        sqnrs.append(sqnr)
-        f.write(q_bytes)
+        # 1b. Optional BitDistill SubLN RMSNorm weights
+        if cfg.use_subln:
+            for l in range(cfg.n_layers):
+                f.write(_to_np(f"layers.{l}.attn.subln.weight").astype("<f4").tobytes())
+                f.write(_to_np(f"layers.{l}.ffn.subln.weight").astype("<f4").tobytes())
 
-        # 3. Quantized layer projections in exact forward-pass streaming order
-        for l in range(cfg.n_layers):
-            for key in [
-                f"layers.{l}.attn.wq.weight",
-                f"layers.{l}.attn.wk.weight",
-                f"layers.{l}.attn.wv.weight",
-                f"layers.{l}.attn.wo.weight",
-                f"layers.{l}.ffn.w1.weight",
-                f"layers.{l}.ffn.w3.weight",
-                f"layers.{l}.ffn.w2.weight",
-            ]:
-                q_bytes, sqnr = quant_fn(sd[key].numpy())
+        if use_v3:
+            # 1c. Optional LEVER early-exit norm
+            if has_lever:
+                f.write(_to_np("rms_early_exit.weight").astype("<f4").tobytes())
+            # 1d. Optional MoE router weights (FP32, row-major [n_experts, dim])
+            if is_moe:
+                for l in range(cfg.n_layers):
+                    rw = _to_np(f"layers.{l}.ffn.router.weight").astype("<f4")
+                    assert rw.shape == (cfg.n_experts, cfg.dim)
+                    f.write(rw.tobytes())
+            # 1e. Optional MFlashKV 4x Softmax Pool channel weights (FP32 [kv_dim])
+            if has_mflash:
+                for l in range(cfg.n_layers):
+                    pw = _to_np(f"layers.{l}.attn.pool_w").astype("<f4")
+                    assert pw.shape == (kv_dim,)
+                    f.write(pw.tobytes())
+            # 1f. Optional Gemma-3 / Qwen3 per-head QK-Norm weights (FP32 [head_dim])
+            if has_qknorm:
+                for l in range(cfg.n_layers):
+                    qn = _to_np(f"layers.{l}.attn.q_norm.weight").astype("<f4")
+                    kn = _to_np(f"layers.{l}.attn.k_norm.weight").astype("<f4")
+                    assert qn.shape == (cfg.head_dim,) and kn.shape == (cfg.head_dim,)
+                    f.write(qn.tobytes())
+                    f.write(kn.tobytes())
+            # 1g. Optional Huginn-style latent-thinking loop RMSNorm (FP32 [dim])
+            if has_think_loop:
+                tn = _to_np("think_norm.weight").astype("<f4")
+                assert tn.shape == (cfg.dim,)
+                f.write(tn.tobytes())
+
+            # 2. Selective Persistence HOT ZONE (contiguous for 1-shot PSRAM pinning):
+            #    tok_embeddings -> all attention [wq, wk, wv, wo] -> optional lm_head
+            hot_start = f.tell()
+            q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np("tok_embeddings.weight"))
+            sqnrs.append(sqnr)
+            f.write(q_bytes)
+            if sqnr < min_snr_db:
+                print(f"  [SNR WARN] tok_embeddings: SQNR={sqnr:.2f} dB RMSE={rmse:.5f} MaxErr={max_err:.5f}")
+                warnings += 1
+
+            for l in range(cfg.n_layers):
+                for key in (
+                    f"layers.{l}.attn.wq.weight",
+                    f"layers.{l}.attn.wk.weight",
+                    f"layers.{l}.attn.wv.weight",
+                    f"layers.{l}.attn.wo.weight",
+                ):
+                    q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np(key))
+                    sqnrs.append(sqnr)
+                    f.write(q_bytes)
+                    if sqnr < min_snr_db:
+                        print(f"  [SNR WARN] {key}: SQNR={sqnr:.2f} dB RMSE={rmse:.5f} MaxErr={max_err:.5f}")
+                        warnings += 1
+
+            if not cfg.tied_embeddings:
+                q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np("lm_head.weight"))
+                sqnrs.append(sqnr)
+                f.write(q_bytes)
+            hot_zone_bytes = f.tell() - hot_start
+
+            # 3. Contiguous Expert-Pack COLD ZONE (SSD-LLaMA single-burst layout)
+            cold_start = f.tell()
+            if is_moe:
+                for l in range(cfg.n_layers):
+                    for e in range(cfg.n_experts):
+                        ep_start = f.tell()
+                        for key in (
+                            f"layers.{l}.ffn.experts.{e}.w1.weight",
+                            f"layers.{l}.ffn.experts.{e}.w3.weight",
+                            f"layers.{l}.ffn.experts.{e}.w2.weight",
+                        ):
+                            q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np(key))
+                            sqnrs.append(sqnr)
+                            f.write(q_bytes)
+                            if sqnr < min_snr_db:
+                                print(f"  [SNR WARN] {key}: SQNR={sqnr:.2f} dB RMSE={rmse:.5f} MaxErr={max_err:.5f}")
+                                warnings += 1
+                        assert (f.tell() - ep_start) == expert_pack_bytes
+            else:
+                for l in range(cfg.n_layers):
+                    for key in (
+                        f"layers.{l}.ffn.w1.weight",
+                        f"layers.{l}.ffn.w3.weight",
+                        f"layers.{l}.ffn.w2.weight",
+                    ):
+                        q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np(key))
+                        sqnrs.append(sqnr)
+                        f.write(q_bytes)
+                        if sqnr < min_snr_db:
+                            print(f"  [SNR WARN] {key}: SQNR={sqnr:.2f} dB RMSE={rmse:.5f} MaxErr={max_err:.5f}")
+                            warnings += 1
+            cold_zone_bytes = f.tell() - cold_start
+        else:
+            # Legacy v1 / v2 exact streaming order (100% backward compatible)
+            q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np("tok_embeddings.weight"))
+            sqnrs.append(sqnr)
+            f.write(q_bytes)
+            if sqnr < min_snr_db:
+                print(f"  [SNR WARN] tok_embeddings: SQNR={sqnr:.2f} dB RMSE={rmse:.5f} MaxErr={max_err:.5f}")
+                warnings += 1
+
+            for l in range(cfg.n_layers):
+                for key in [
+                    f"layers.{l}.attn.wq.weight",
+                    f"layers.{l}.attn.wk.weight",
+                    f"layers.{l}.attn.wv.weight",
+                    f"layers.{l}.attn.wo.weight",
+                    f"layers.{l}.ffn.w1.weight",
+                    f"layers.{l}.ffn.w3.weight",
+                    f"layers.{l}.ffn.w2.weight",
+                ]:
+                    q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np(key))
+                    sqnrs.append(sqnr)
+                    f.write(q_bytes)
+                    if sqnr < min_snr_db:
+                        print(f"  [SNR WARN] {key}: SQNR={sqnr:.2f} dB RMSE={rmse:.5f} MaxErr={max_err:.5f}")
+                        warnings += 1
+
+            if not cfg.tied_embeddings:
+                q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np("lm_head.weight"))
                 sqnrs.append(sqnr)
                 f.write(q_bytes)
 
-        # 4. Optional untied LM head
-        if not cfg.tied_embeddings:
-            q_bytes, sqnr = quant_fn(sd["lm_head.weight"].numpy())
-            sqnrs.append(sqnr)
-            f.write(q_bytes)
+    total_bytes = out_path.stat().st_size
+    kv_bytes = cfg.n_layers * 2 * cfg.max_seq_len * (kv_dim + 4)
+    return {
+        "version": version,
+        "flags": flags,
+        "total_bytes": total_bytes,
+        "hot_zone_bytes": hot_zone_bytes,
+        "cold_zone_bytes": cold_zone_bytes,
+        "expert_pack_bytes": expert_pack_bytes,
+        "mean_sqnr_db": float(np.mean(sqnrs)) if sqnrs else 0.0,
+        "warnings": warnings,
+        "kv_int8_bytes": kv_bytes,
+        "kv_int4_bytes": kv_bytes // 2,
+    }
 
-    total_bytes = args.out.stat().st_size
-    kv_bytes = cfg.n_layers * 2 * cfg.max_seq_len * (cfg.n_kv_heads * cfg.head_dim + 4)
-    print(f"Exported {args.out} ({total_bytes:,} bytes = {total_bytes / (1024*1024):.2f} MB)")
-    print(f"  Quantization     : {args.quant} (group_size={GROUP_SIZE}) | Mean SQNR: {np.mean(sqnrs):.2f} dB")
-    print(f"  INT8 KV Cache RAM: {kv_bytes / 1024.0:.1f} KB (ctx={cfg.max_seq_len})")
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Quantize and export TinyLlama to .tllm binary.")
+    parser.add_argument("--checkpoint", type=Path, required=True)
+    parser.add_argument("--tokenizer", type=Path, required=True)
+    parser.add_argument("--quant", choices=["q4_0", "q8_0", "tq1_58", "q4_h"], default="q4_0")
+    parser.add_argument("--min_snr_db", type=float, default=12.0, help="te-comp per-layer SNR warning threshold")
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+
+    ckpt = torch.load(args.checkpoint, map_location="cpu")
+    cfg = TinyLlamaConfig(**ckpt["config"])
+    sd = ckpt["model_state_dict"]
+    tok_blob = serialize_tokenizer(args.tokenizer, cfg.vocab_size)
+    info = export_tllm(cfg, sd, tok_blob, args.quant, args.out, min_snr_db=args.min_snr_db)
+
+    total_bytes = info["total_bytes"]
+    print(f"Exported {args.out} ({total_bytes:,} bytes = {total_bytes / (1024*1024):.2f} MB) [TLLM v{info['version']}]")
+    print(
+        f"  Quantization     : {args.quant} (group_size={GROUP_SIZE}, SubLN={cfg.use_subln}, "
+        f"MoE={cfg.n_experts}x{cfg.expert_hidden_dim}, LEVER={cfg.early_exit_layer}, MFlash={cfg.use_mflash_pool})"
+    )
+    print(f"  Mean SQNR        : {info['mean_sqnr_db']:.2f} dB | Warnings: {info['warnings']}")
+    if info["version"] == TLLM_VERSION_3:
+        print(
+            f"  Hot PSRAM Zone   : {info['hot_zone_bytes'] / (1024*1024):.2f} MB | "
+            f"Cold Flash Zone  : {info['cold_zone_bytes'] / (1024*1024):.2f} MB | "
+            f"Expert-Pack Size : {info['expert_pack_bytes'] / 1024:.1f} KB"
+        )
+    print(
+        f"  INT8 KV Cache RAM: {info['kv_int8_bytes'] / 1024.0:.1f} KB | "
+        f"INT4 KV Cache RAM: {info['kv_int4_bytes'] / 1024.0:.1f} KB (ctx={cfg.max_seq_len})"
+    )
     if total_bytes > 0xAE0000:
         print("  [WARNING] Model exceeds 10.875 MB llm_weights partition in partitions.csv!")
 

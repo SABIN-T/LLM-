@@ -399,6 +399,183 @@ esp_err_t handle_stats_get(httpd_req_t* req) {
     return send_json(req, root);
 }
 
+esp_err_t send_raw_json(httpd_req_t* req, const std::string& json_str, const char* status = "200 OK") {
+    set_security_and_cors_headers(req);
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_send(req, json_str.data(), static_cast<ssize_t>(json_str.size()));
+}
+
+esp_err_t handle_feedback_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    std::string body;
+    if (!read_body(req, body, 1024)) {
+        cJSON* err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "error", "Invalid feedback payload");
+        return send_json(req, err, "400 Bad Request");
+    }
+    cJSON* parsed = cJSON_Parse(body.c_str());
+    const cJSON* jq   = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "question") : nullptr;
+    const cJSON* jag  = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "agent") : nullptr;
+    const cJSON* jpos = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "positive") : nullptr;
+    bool ok = false;
+    if (s_handlers.on_feedback && cJSON_IsString(jq) && cJSON_IsString(jag)) {
+        const bool pos = cJSON_IsBool(jpos) ? cJSON_IsTrue(jpos) : true;
+        ok = s_handlers.on_feedback(jq->valuestring, jag->valuestring, pos);
+    }
+    if (parsed) cJSON_Delete(parsed);
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", ok);
+    return send_json(req, root, ok ? "200 OK" : "400 Bad Request");
+}
+
+esp_err_t handle_learning_stats_get(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    const std::string out = s_handlers.on_learning_stats ? s_handlers.on_learning_stats() : "{}";
+    return send_raw_json(req, out);
+}
+
+esp_err_t handle_interrupt_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    const bool interrupted = s_handlers.on_interrupt ? s_handlers.on_interrupt() : false;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddBoolToObject(root, "interrupted", interrupted);
+    return send_json(req, root);
+}
+
+esp_err_t handle_persona_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    std::string body;
+    if (!read_body(req, body, 512)) {
+        cJSON* err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "error", "Invalid persona payload");
+        return send_json(req, err, "400 Bad Request");
+    }
+    cJSON* parsed = cJSON_Parse(body.c_str());
+    const cJSON* jlvl = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "level") : nullptr;
+    const cJSON* jvoi = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "voice") : nullptr;
+    const std::string level = cJSON_IsString(jlvl) ? jlvl->valuestring : "degree";
+    const std::string voice = cJSON_IsString(jvoi) ? jvoi->valuestring : "mentor";
+    if (parsed) cJSON_Delete(parsed);
+    const bool ok = s_handlers.on_persona ? s_handlers.on_persona(level, voice) : false;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", ok);
+    return send_json(req, root, ok ? "200 OK" : "400 Bad Request");
+}
+
+esp_err_t handle_learning_export_get(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    const std::string out = s_handlers.on_learning_export ? s_handlers.on_learning_export() : "{}";
+    return send_raw_json(req, out);
+}
+
+esp_err_t handle_interrupt_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    const bool interrupted = s_handlers.on_interrupt ? s_handlers.on_interrupt() : false;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddBoolToObject(root, "interrupted", interrupted);
+    return send_json(req, root);
+}
+
+esp_err_t handle_persona_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    std::string body;
+    if (!read_body(req, body, 512)) {
+        cJSON* err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "error", "Invalid persona payload");
+        return send_json(req, err, "400 Bad Request");
+    }
+    cJSON* parsed = cJSON_Parse(body.c_str());
+    const cJSON* jlvl = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "level") : nullptr;
+    const cJSON* jvoi = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "voice") : nullptr;
+    const std::string level = cJSON_IsString(jlvl) ? jlvl->valuestring : "degree";
+    const std::string voice = cJSON_IsString(jvoi) ? jvoi->valuestring : "mentor";
+    if (parsed) cJSON_Delete(parsed);
+    const bool ok = s_handlers.on_persona ? s_handlers.on_persona(level, voice) : false;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", ok);
+    return send_json(req, root, ok ? "200 OK" : "400 Bad Request");
+}
+
+esp_err_t handle_learning_fedavg_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    std::string body;
+    if (!read_body(req, body, 8192)) {
+        cJSON* err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "error", "Invalid or oversized FedAvg packet");
+        return send_json(req, err, "400 Bad Request");
+    }
+    float peer_weight = 0.5f;
+    cJSON* parsed = cJSON_Parse(body.c_str());
+    const cJSON* jw = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "weight") : nullptr;
+    if (cJSON_IsNumber(jw)) peer_weight = static_cast<float>(jw->valuedouble);
+    if (parsed) cJSON_Delete(parsed);
+
+    const bool ok = s_handlers.on_learning_fedavg ? s_handlers.on_learning_fedavg(body, peer_weight) : false;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", ok);
+    return send_json(req, root, ok ? "200 OK" : "400 Bad Request");
+}
+
+esp_err_t handle_kg_get(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    char qbuf[256] = {};
+    char topic[96] = {};
+    char a[48] = {}, b[48] = {}, c[48] = {};
+    if (httpd_req_get_url_query_str(req, qbuf, sizeof(qbuf)) == ESP_OK) {
+        httpd_query_key_value(qbuf, "topic", topic, sizeof(topic));
+        httpd_query_key_value(qbuf, "a", a, sizeof(a));
+        httpd_query_key_value(qbuf, "b", b, sizeof(b));
+        httpd_query_key_value(qbuf, "c", c, sizeof(c));
+    }
+    const std::string out = s_handlers.on_kg_query
+        ? s_handlers.on_kg_query(url_decode(topic), url_decode(a), url_decode(b), url_decode(c))
+        : "{}";
+    return send_raw_json(req, out);
+}
+
+esp_err_t handle_interrupt_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    const bool interrupted = s_handlers.on_interrupt ? s_handlers.on_interrupt() : false;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", true);
+    cJSON_AddBoolToObject(root, "interrupted", interrupted);
+    return send_json(req, root);
+}
+
+esp_err_t handle_persona_post(httpd_req_t* req) {
+    esp_err_t auth_err = ESP_OK;
+    if (!require_pin_or_reject(req, &auth_err)) return auth_err;
+    std::string body;
+    if (!read_body(req, body, 512)) {
+        cJSON* err = cJSON_CreateObject();
+        cJSON_AddStringToObject(err, "error", "Invalid persona payload");
+        return send_json(req, err, "400 Bad Request");
+    }
+    cJSON* parsed = cJSON_Parse(body.c_str());
+    const cJSON* jlvl = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "level") : nullptr;
+    const cJSON* jvoi = parsed ? cJSON_GetObjectItemCaseSensitive(parsed, "voice") : nullptr;
+    const std::string level = cJSON_IsString(jlvl) ? jlvl->valuestring : "degree";
+    const std::string voice = cJSON_IsString(jvoi) ? jvoi->valuestring : "mentor";
+    if (parsed) cJSON_Delete(parsed);
+    const bool ok = s_handlers.on_persona ? s_handlers.on_persona(level, voice) : false;
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "ok", ok);
+    return send_json(req, root, ok ? "200 OK" : "400 Bad Request");
+}
+
 bool init_wifi_softap(const WebUiConfig& cfg) {
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -461,7 +638,7 @@ bool start(const WebUiConfig& cfg, hdc::HdcMemoryStore* store, WebUiHandlers han
     httpd_config_t hcfg = HTTPD_DEFAULT_CONFIG();
     hcfg.server_port      = cfg.port;
     hcfg.stack_size       = 10240;  /* Generous stack for HDC query + JSON */
-    hcfg.max_uri_handlers = 20;
+    hcfg.max_uri_handlers = 36;
     hcfg.core_id          = 0;      /* Pin web server to Core 0 (Core 1 stays 100% LLM) */
 
     if (httpd_start(&s_server, &hcfg) != ESP_OK) {
@@ -483,10 +660,24 @@ bool start(const WebUiConfig& cfg, hdc::HdcMemoryStore* store, WebUiHandlers han
         {"/api/facts/batch", HTTP_OPTIONS, handle_options,            nullptr},
         {"/api/facts/clear", HTTP_DELETE,  handle_facts_clear_delete, nullptr},
         {"/api/facts/clear", HTTP_OPTIONS, handle_options,            nullptr},
-        {"/api/ask",         HTTP_POST,    handle_ask_post,           nullptr},
-        {"/api/ask",         HTTP_OPTIONS, handle_options,            nullptr},
-        {"/api/stats",       HTTP_GET,     handle_stats_get,          nullptr},
-        {"/api/stats",       HTTP_OPTIONS, handle_options,            nullptr},
+        {"/api/ask",             HTTP_POST,    handle_ask_post,             nullptr},
+        {"/api/ask",             HTTP_OPTIONS, handle_options,              nullptr},
+        {"/api/stats",           HTTP_GET,     handle_stats_get,            nullptr},
+        {"/api/stats",           HTTP_OPTIONS, handle_options,              nullptr},
+        {"/api/feedback",        HTTP_POST,    handle_feedback_post,        nullptr},
+        {"/api/feedback",        HTTP_OPTIONS, handle_options,              nullptr},
+        {"/api/learning/stats",  HTTP_GET,     handle_learning_stats_get,   nullptr},
+        {"/api/learning/stats",  HTTP_OPTIONS, handle_options,              nullptr},
+        {"/api/learning/export", HTTP_GET,     handle_learning_export_get,  nullptr},
+        {"/api/learning/export", HTTP_OPTIONS, handle_options,              nullptr},
+        {"/api/learning/fedavg", HTTP_POST,    handle_learning_fedavg_post, nullptr},
+        {"/api/learning/fedavg", HTTP_OPTIONS, handle_options,              nullptr},
+        {"/api/kg",              HTTP_GET,     handle_kg_get,               nullptr},
+        {"/api/kg",              HTTP_OPTIONS, handle_options,              nullptr},
+        {"/api/interrupt",       HTTP_POST,    handle_interrupt_post,       nullptr},
+        {"/api/interrupt",       HTTP_OPTIONS, handle_options,              nullptr},
+        {"/api/persona",         HTTP_POST,    handle_persona_post,         nullptr},
+        {"/api/persona",         HTTP_OPTIONS, handle_options,              nullptr},
     };
     for (const auto& u : uris) {
         httpd_register_uri_handler(s_server, &u);
