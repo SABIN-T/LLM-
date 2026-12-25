@@ -60,12 +60,14 @@ CONVERSATIONAL_QA = [
 ]
 
 
-def is_garbled_answer(ans: str) -> bool:
-    """Detect noisy OCR/PDF symbol-soup (like 'WO|put', 'S4 deg2,3,3', '61.28.6u-611.8')."""
-    body = re.sub(r"<think>[\s\S]*?</think>", "", ans).strip()
-    if len(body) < 12:
+def is_garbled_text(text: str, min_len: int = 12) -> bool:
+    """Strict zero-noise filter: catches OCR/PDF symbol-soup ('whilecOL', 'putputator', '3ot|pluu', 'igma0X<')."""
+    body = re.sub(r"<think>[\s\S]*?</think>", "", str(text or "")).strip()
+    if len(body) < min_len:
         return True
     if "|" in body and not re.search(r"\|[A-Za-z0-9_+\-]+>|<[A-Za-z0-9_+\-]+\|", body):
+        return True
+    if re.search(r"[\{\}\[\]\\~`<>]{2,}|[;]{2,}|[!]{2,}", body):
         return True
     words = body.split()
     if len(words) < 3:
@@ -73,17 +75,50 @@ def is_garbled_answer(ans: str) -> bool:
     weird = 0
     alpha = 0
     for w in words:
+        # Catch broken symbols or mixed-case/digit OCR junk like whilecOL, igma0X, 3ot, S24, P-1
         if re.search(r"[^a-zA-Z0-9.,?!'\"()\-+*/=^_:%]", w):
             weird += 1
-        elif re.search(r"[a-zA-Z]", w) and re.search(r"\d", w) and len(w) >= 4 and not re.match(r"^(?:1D|2D|3D|CO2|H2O|He4|U235|n1|n2|E1|E2|T1|T2|V1|V2|R1|R2|C1|C2|L1|L2|\d+(?:eV|MeV|GeV|nm|fm|Hz|kHz|MHz|GHz|cm|mm|km|kg|mA|uF|mH))$", w, re.I):
+        elif re.search(r"[a-z][A-Z]{2,}|[A-Z][a-z]+[A-Z][a-z]*\d", w):
+            weird += 1
+        elif re.search(r"[a-zA-Z]", w) and re.search(r"\d", w) and len(w) >= 3 and not re.match(
+            r"^(?:1D|2D|3D|CO2|H2O|He4|U235|n1|n2|E1|E2|T1|T2|V1|V2|R1|R2|C1|C2|L1|L2|p1|p2|m1|m2|k1|k2|"
+            r"\d+(?:eV|MeV|GeV|keV|nm|um|fm|pm|Hz|kHz|MHz|GHz|cm|mm|km|kg|mA|uF|nF|pF|mH|uH|s|K|V|A|W|J|N|Pa|T|G|C|mol))$",
+            w, re.I
+        ):
             weird += 1
         if re.match(r"^[a-zA-Z]{2,}[.,?!:;'\"]*$", w):
             alpha += 1
-    if (weird / len(words)) > 0.22:
+    if (weird / len(words)) > 0.14:
         return True
-    if (alpha / len(words)) < 0.42:
+    if (alpha / len(words)) < 0.50:
         return True
     return False
+
+
+def is_garbled_answer(ans: str) -> bool:
+    return is_garbled_text(ans, min_len=12)
+
+
+def purify_pretrain_corpus(path: Path) -> tuple:
+    """Purify pretrain_physics.txt paragraph-by-paragraph so Stage 1 NEVER sees OCR/PDF garbage."""
+    if not path.exists():
+        return 0, 0
+    raw = path.read_text(encoding="utf-8", errors="ignore")
+    lines = raw.splitlines()
+    kept = []
+    dropped = 0
+    for ln in lines:
+        s = ln.strip()
+        if not s:
+            if kept and kept[-1] != "":
+                kept.append("")
+            continue
+        if len(s) < 35 or is_garbled_text(s, min_len=30):
+            dropped += 1
+            continue
+        kept.append(s)
+    path.write_text("\n".join(kept).strip() + "\n", encoding="utf-8")
+    return len([x for x in kept if x]), dropped
 
 
 def build_conversational_rows(n_train: int = 1600, n_val: int = 120) -> tuple:
@@ -118,9 +153,12 @@ def purify_jsonl(path: Path, add_rows: list) -> tuple:
             r = json.loads(line)
             if r.get("source") == "vana_conversation_clean":
                 continue  # idempotent re-runs
-            if is_garbled_answer(r.get("answer", "")):
+            if is_garbled_answer(r.get("answer", "")) or is_garbled_text(r.get("prompt", "").replace("<|facts|>", " ").replace("<|q|>", " ").replace("<|a|>", " "), min_len=15):
                 dropped += 1
                 continue
+            # Ensure SimPO also explicitly rejects noisy/garbled drafts when no rejected field exists
+            if "rejected" not in r and r.get("source") == "vana_conversation_clean":
+                r["rejected"] = "1. Identify topic State Physics units:0 over 2 L, level equals unknown."
             kept.append(r)
     combined = kept + add_rows
     rng = random.Random(42)
@@ -132,6 +170,8 @@ def purify_jsonl(path: Path, add_rows: list) -> tuple:
 
 
 def main() -> None:
+    pre_kept, pre_drop = purify_pretrain_corpus(PRE_P)
+    print(f"pretrain_physics.txt: kept_lines={pre_kept:,}, dropped_noisy={pre_drop:,}")
     add_tr, add_va = build_conversational_rows(1600, 120)
     tr_kept, tr_drop, tr_tot = purify_jsonl(TRAIN_P, add_tr)
     va_kept, va_drop, va_tot = purify_jsonl(VAL_P, add_va)
