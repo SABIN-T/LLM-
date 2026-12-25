@@ -76,19 +76,22 @@ def simpo_step(
 
 
 def make_rejected_answer(chosen_ans: str, alt_ans: str, rng: random.Random) -> str:
-    """Generate a realistic negative response (missing <think>, repetition loop, or wrong fact)."""
+    """Generate a realistic negative response (missing <think>, repetition loop, garble/leak, or wrong fact)."""
     r = rng.random()
-    if r < 0.35 and "</think>" in chosen_ans:
+    if r < 0.25 and "</think>" in chosen_ans:
         # Negative 1: skips thinking entirely and outputs terse/unreasoned tail
         tail = chosen_ans.split("</think>", 1)[1].strip()
         words = tail.split()
         return " ".join(words[: max(4, len(words) // 2)])
-    if r < 0.70:
+    if r < 0.55:
         # Negative 2: degenerate repetition loop (teaches Nougat-style anti-loop preference!)
         base = chosen_ans.split("</think>")[-1].strip()
         frag = " ".join(base.split()[:6]) or "The answer is"
         return f"{frag}. {frag}. {frag}. {frag}."
-    # Negative 3: off-topic / wrong-fact answer
+    if r < 0.78:
+        # Negative 3: leaked scratchpad / garbled OCR symbol-soup (teaches zero-noise preference!)
+        return "1. Identify topic State Physics units:0 over 2 L, level equals unknown. 2. Verify whilecOL plus 3ot|pluu."
+    # Negative 4: off-topic / wrong-fact answer
     return alt_ans.split("</think>")[-1].strip() or "I am guessing something unrelated."
 
 
