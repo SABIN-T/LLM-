@@ -616,11 +616,17 @@ class TinyLlama(nn.Module):
             if use_loop and self.use_mor_router:
                 loss = loss + 0.002 * mor_reg
             if ee_logits is not None:
-                # LEVER self-speculative exit head loss: CE + KL toward detached final logits
+                # LEVER self-speculative exit head loss: CE + per-token masked KL toward detached final logits
                 ee_ce = F.cross_entropy(ee_logits.reshape(-1, ee_logits.size(-1)), targets.reshape(-1), ignore_index=-100)
-                t_probs = F.softmax(logits.detach().float() / 2.0, dim=-1)
-                ee_logp = F.log_softmax(ee_logits.float() / 2.0, dim=-1)
-                ee_kl = F.kl_div(ee_logp, t_probs, reduction="batchmean") * 4.0
+                valid_mask = targets.reshape(-1) != -100
+                if bool(valid_mask.any()):
+                    t_flat = logits.detach().reshape(-1, logits.size(-1))[valid_mask].float()
+                    ee_flat = ee_logits.reshape(-1, ee_logits.size(-1))[valid_mask].float()
+                    t_probs = F.softmax(t_flat / 2.0, dim=-1)
+                    ee_logp = F.log_softmax(ee_flat / 2.0, dim=-1)
+                    ee_kl = F.kl_div(ee_logp, t_probs, reduction="batchmean") * 4.0
+                else:
+                    ee_kl = torch.zeros((), device=x.device, dtype=torch.float32)
                 ee_loss = 0.5 * ee_ce + 0.5 * ee_kl
                 loss = loss + 0.15 * ee_loss
                 ee_loss_val = float(ee_loss.item())

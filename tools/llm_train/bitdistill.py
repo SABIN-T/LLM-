@@ -60,8 +60,8 @@ def attention_relation_loss(
         if rs_f.shape != rt_f.shape:
             rs_f = rs_f.mean(dim=1)
             rt_f = rt_f.mean(dim=1)
-        log_rs = rs_f.clamp(min=1e-7).log()
-        rt = rt_f.clamp(min=1e-7)
+        log_rs = rs_f.clamp(min=1e-7).log().reshape(-1, rs_f.size(-1))
+        rt = rt_f.clamp(min=1e-7).reshape(-1, rt_f.size(-1))
         total = total + F.kl_div(log_rs, rt, reduction="batchmean")
     return total / float(len(student_rels))
 
