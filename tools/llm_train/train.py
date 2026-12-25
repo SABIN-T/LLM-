@@ -86,29 +86,33 @@ def evaluate(model: TinyLlama, loader: DataLoader, device: torch.device) -> floa
 
 @torch.no_grad()
 def preview_generations(model: TinyLlama, tokenizer: Tokenizer, device: torch.device) -> None:
+    import re
     bos_id = tokenizer.token_to_id("<|bos|>")
     eos_id = tokenizer.token_to_id("<|eos|>")
     tests = [
         (
-            "<|facts|>\n- The ground state energy of hydrogen is E_n = -13.6 / n^2 eV.\n"
-            "- Heisenberg uncertainty states Delta_x * Delta_p >= hbar / 2.\n"
-            "<|q|>[Level: Student] What is the ground state energy of hydrogen?\n<|a|>"
+            "You are Vana, a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Student.\n"
+            "<|facts|>\n- The ground state energy of hydrogen is -13.6 eV.\n"
+            "<|q|>What is the ground state energy of hydrogen?\n<|a|>"
         ),
         (
-            "<|facts|>\n- Ohm's law states V = I * R at constant temperature.\n"
-            "<|q|>[Level: PhD] State the Euler-Lagrange equation for a scalar field.\n<|a|>"
+            "You are Vana, a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.\n"
+            "<|facts|>\n- Heisenberg uncertainty principle: Delta x times Delta p >= hbar / 2.\n"
+            "<|q|>What does Heisenberg uncertainty mean?\n<|a|>"
         ),
     ]
     print("\n--- Validation Generation Samples ---")
     for prompt in tests:
         ids = [bos_id] + tokenizer.encode(prompt).ids
         x = torch.tensor([ids], dtype=torch.long, device=device)
-        out = model.generate(x, max_new_tokens=36, eos_id=eos_id, temperature=0.0)
+        out = model.generate(x, max_new_tokens=120, eos_id=eos_id, temperature=0.0)
         gen_ids = out[0, len(ids) :].tolist()
         if eos_id in gen_ids:
             gen_ids = gen_ids[: gen_ids.index(eos_id)]
+        raw = tokenizer.decode(gen_ids, skip_special_tokens=True)
+        spoken = re.sub(r"<think>[\s\S]*?</think>", "", raw).strip() or raw
         print("Q:", prompt.split("<|q|>")[1].split("\n<|a|>")[0])
-        print("A:", tokenizer.decode(gen_ids, skip_special_tokens=True))
+        print("Vana:", spoken)
     print("-------------------------------------\n")
 
 
