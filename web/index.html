@@ -2106,7 +2106,19 @@
             return;
           }
           const chunk = chunks[idx];
-          const utt = new SpeechSynthesisUtterance(chunk);
+          // Phoneticize tricky Physics scientist names ONLY for TTS audio (subtitles keep exact academic spelling!)
+          const ttsChunk = chunk
+            .replace(/\bde\s+Broglie\b/gi, "duh Broy")
+            .replace(/\bPoiseuille\b/gi, "Pwah-zoy")
+            .replace(/\bWeizs[aä]cker\b/gi, "Vyts-zacker")
+            .replace(/\bCauchy\b/gi, "Ko-shee")
+            .replace(/\bFourier\b/gi, "Foo-ree-ay")
+            .replace(/\bNoether\b/gi, "Nur-ter")
+            .replace(/\bLaguerre\b/gi, "Lah-gair")
+            .replace(/\bBrillouin\b/gi, "Bree-loo-an")
+            .replace(/\bSchr[oö]dinger\b/gi, "Shroh-dinger")
+            .replace(/\bJoule\b/gi, "Jool");
+          const utt = new SpeechSynthesisUtterance(ttsChunk);
           this.activeUtterance = utt; // Prevent Chromium GC from killing utterance mid-speech
           if (voice) utt.voice = voice;
           utt.lang = voice ? voice.lang : "en-IN";
