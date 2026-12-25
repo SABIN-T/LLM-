@@ -143,6 +143,19 @@ def build_conversational_rows(n_train: int = 1600, n_val: int = 120) -> tuple:
     return all_rows[:n_train], all_rows[n_train : n_train + n_val]
 
 
+def unify_persona_prefix(row: dict) -> dict:
+    """Ensure 100% of training rows match the exact 'You are Vana...' prefix used at inference."""
+    p = row.get("prompt", "")
+    if not p.startswith("You are Vana"):
+        lvl_raw = str(row.get("level", "degree")).strip().lower()
+        lvl_map = {"student": "Student", "degree": "Degree", "phd": "PhD", "professor": "Professor"}
+        lvl_key = lvl_map.get(lvl_raw, "Degree")
+        # Strip legacy inline [Level: ...] tags if present
+        p_clean = re.sub(r"\[Level:\s*(?:Student|Degree|PhD|Professor)\]\s*", "", p, flags=re.I)
+        row["prompt"] = f"{LEVEL_PREFIXES[lvl_key]}\n{p_clean}"
+    return row
+
+
 def purify_jsonl(path: Path, add_rows: list) -> tuple:
     kept = []
     dropped = 0
@@ -156,6 +169,7 @@ def purify_jsonl(path: Path, add_rows: list) -> tuple:
             if is_garbled_answer(r.get("answer", "")) or is_garbled_text(r.get("prompt", "").replace("<|facts|>", " ").replace("<|q|>", " ").replace("<|a|>", " "), min_len=15):
                 dropped += 1
                 continue
+            r = unify_persona_prefix(r)
             # Ensure SimPO also explicitly rejects noisy/garbled drafts when no rejected field exists
             if "rejected" not in r and r.get("source") == "vana_conversation_clean":
                 r["rejected"] = "1. Identify topic State Physics units:0 over 2 L, level equals unknown."

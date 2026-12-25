@@ -2516,8 +2516,9 @@
               resolvedQ,
               {
                 thinkLoopsOverride: this.thinkLoopsForMode(resolvedQ),
-                temperature: isStrictFormula ? 0.18 : 0.45,
-                topP: isStrictFormula ? 0.85 : 0.90,
+                temperature: isStrictFormula ? 0.10 : 0.22,
+                topK: 16,
+                topP: isStrictFormula ? 0.80 : 0.84,
                 repetitionPenalty: 1.18,
                 maxNewTokens: 176
               }
