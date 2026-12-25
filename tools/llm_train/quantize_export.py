@@ -33,7 +33,10 @@ QUANT_Q8_0 = 1
 QUANT_Q4_0 = 2
 QUANT_TQ1_58 = 3
 QUANT_Q4_H = 4
+QUANT_TQ1_0 = 5  # 5 trits/byte in 128-weight blocks (28 B / 128 = 1.75 bits/weight)
 GROUP_SIZE = 32
+TQ1_0_BLOCK_WEIGHTS = 128
+TQ1_0_BLOCK_BYTES = 28
 FLAG_TIED_EMB = 1 << 0
 FLAG_SUBLN = 1 << 1
 FLAG_INT4_KV = 1 << 2
@@ -42,15 +45,18 @@ FLAG_LEVER_EXIT = 1 << 4
 FLAG_MFLASH_POOL = 1 << 5
 FLAG_QKNORM = 1 << 6
 FLAG_THINK_LOOP = 1 << 7
+FLAG_RRT_LORA = 1 << 8
+FLAG_MOR_ROUTER = 1 << 9
 
 
-def pack_think_config(loops: int, start: int, end: int, softcap_int: int) -> int:
-    """Pack latent-thinking & Gemma-3 softcap config into 32-bit TllmMoeExtHeader.think_config."""
+def pack_think_config(loops: int, start: int, end: int, softcap_int: int, rrt_rank: int = 0) -> int:
+    """Pack latent-thinking, Gemma-3 softcap, and RRT LoRA rank into 32-bit TllmMoeExtHeader.think_config."""
     return (
         (max(1, int(loops)) & 0xF)
         | ((max(0, int(start)) & 0xF) << 4)
         | ((max(0, int(end)) & 0xF) << 8)
         | ((max(0, min(255, int(round(softcap_int)))) & 0xFF) << 12)
+        | ((max(0, min(255, int(rrt_rank))) & 0xFF) << 20)
     )
 
 
@@ -107,6 +113,39 @@ def quantize_tq1_58_matrix(w: np.ndarray, group_size: int = GROUP_SIZE) -> Tuple
     )
     scale_bytes = scales_f16.view(np.uint16).astype("<u2").view(np.uint8).reshape(-1, 2)
     combined = np.concatenate([scale_bytes, packed], axis=1)  # [N_blocks, 10]
+    return combined.tobytes(), sqnr_db, rmse, max_err
+
+
+def quantize_tq1_0_matrix(w: np.ndarray) -> Tuple[bytes, float, float, float]:
+    """
+    Vana v4 5-trit-per-byte BitNet ternary packing (128-weight blocks, 28 bytes/block = 1.75 bits/weight):
+      uint16 scale_f16 (absmean scale per 128-element block)
+      uint8  trits[26] (25 bytes x 5 trits = 125 trits + 1 byte x 3 trits = 128 trits, base-3 in 0..242)
+    Saves 30% Flash vs TQ1_58 with identical {-1, 0, +1} ternary alphabet and O(1) LUT decode.
+    """
+    _, cols = w.shape
+    assert cols % TQ1_0_BLOCK_WEIGHTS == 0, f"TQ1_0 requires cols ({cols}) % 128 == 0"
+    w128 = w.astype(np.float32).reshape(-1, TQ1_0_BLOCK_WEIGHTS)
+    scales_f16 = np.mean(np.abs(w128), axis=1).astype(np.float16)
+    scales_f32 = scales_f16.astype(np.float32)
+    inv_scale = np.where(scales_f32 > 0.0, 1.0 / scales_f32, 0.0)[:, None]
+    q = np.clip(np.round(w128 * inv_scale), -1, 1).astype(np.int8)
+
+    recon = q.astype(np.float32) * scales_f32[:, None]
+    sqnr_db, rmse, max_err = _metrics_db(w128, recon)
+
+    u = (q + 1).astype(np.uint16)  # {0, 1, 2}
+    u5 = u[:, :125].reshape(-1, 25, 5)
+    b25 = (
+        u5[..., 0]
+        + 3 * u5[..., 1]
+        + 9 * u5[..., 2]
+        + 27 * u5[..., 3]
+        + 81 * u5[..., 4]
+    ).astype(np.uint8)
+    b_last = (u[:, 125] + 3 * u[:, 126] + 9 * u[:, 127] + 27 + 81).astype(np.uint8)[:, None]
+    scale_bytes = scales_f16.view(np.uint16).astype("<u2").view(np.uint8).reshape(-1, 2)
+    combined = np.concatenate([scale_bytes, b25, b_last], axis=1)  # [N_blocks, 28]
     return combined.tobytes(), sqnr_db, rmse, max_err
 
 
@@ -259,6 +298,9 @@ def serialize_tokenizer(tokenizer_json_path: Path, vocab_size: int) -> bytes:
 
 
 def _row_bytes(cols: int, quant_type: int) -> int:
+    if quant_type == QUANT_TQ1_0:
+        assert cols % TQ1_0_BLOCK_WEIGHTS == 0, f"TQ1_0 requires cols ({cols}) % 128 == 0"
+        return (cols // TQ1_0_BLOCK_WEIGHTS) * TQ1_0_BLOCK_BYTES
     blk = 10 if quant_type == QUANT_TQ1_58 else (18 if quant_type in (QUANT_Q4_0, QUANT_Q4_H) else 34)
     return (cols // GROUP_SIZE) * blk
 
@@ -271,16 +313,19 @@ def export_tllm(
     out_path: Path,
     min_snr_db: float = 12.0,
 ) -> dict:
-    """Export a TinyLlama checkpoint as a TLLM v1, v2, or v3 (MoE/LEVER/MFlashKV) binary."""
+    """Export a TinyLlama checkpoint as a TLLM v1, v2, or v3 (MoE/LEVER/MFlashKV/Vana v4) binary."""
     quant_map = {
         "q4_0": QUANT_Q4_0,
         "q8_0": QUANT_Q8_0,
         "tq1_58": QUANT_TQ1_58,
         "q4_h": QUANT_Q4_H,
+        "tq1_0": QUANT_TQ1_0,
     }
     quant_type = quant_map[quant_name]
 
     def quant_matrix(mat: np.ndarray) -> Tuple[bytes, float, float, float]:
+        if quant_name == "tq1_0":
+            return quantize_tq1_0_matrix(mat)
         if quant_name == "tq1_58":
             return quantize_tq1_58_matrix(mat)
         if quant_name == "q4_h":
@@ -304,7 +349,13 @@ def export_tllm(
     think_end = int(getattr(cfg, "think_end", 0))
     softcap = float(getattr(cfg, "logit_softcap", 0.0))
     has_think_loop = think_loops > 1 and 0 <= think_start < think_end <= cfg.n_layers
-    use_v3 = bool(is_moe or has_lever or has_mflash or has_qknorm or has_think_loop or softcap > 0.0)
+    rrt_rank = int(getattr(cfg, "rrt_lora_rank", 0)) if (has_think_loop and "rrt_A" in sd and "rrt_B" in sd) else 0
+    has_rrt_lora = rrt_rank > 0
+    has_mor_router = bool(getattr(cfg, "use_mor_router", False) and has_think_loop and "mor_router.weight" in sd)
+    use_v3 = bool(
+        is_moe or has_lever or has_mflash or has_qknorm or has_think_loop or softcap > 0.0
+        or has_rrt_lora or has_mor_router or quant_name == "tq1_0"
+    )
     use_v2 = bool((not use_v3) and (cfg.use_subln or quant_name in ("tq1_58", "q4_h")))
     version = TLLM_VERSION_3 if use_v3 else (TLLM_VERSION_2 if use_v2 else TLLM_VERSION)
 
@@ -316,6 +367,8 @@ def export_tllm(
         | (FLAG_MFLASH_POOL if has_mflash else 0)
         | (FLAG_QKNORM if has_qknorm else 0)
         | (FLAG_THINK_LOOP if has_think_loop else 0)
+        | (FLAG_RRT_LORA if has_rrt_lora else 0)
+        | (FLAG_MOR_ROUTER if has_mor_router else 0)
     )
     header = struct.pack(
         "<12Iff2I",
@@ -364,6 +417,7 @@ def export_tllm(
                 think_start if has_think_loop else 0,
                 think_end if has_think_loop else 0,
                 int(round(softcap)) if softcap > 0.0 else 0,
+                rrt_rank if has_rrt_lora else 0,
             )
             ext_hdr = struct.pack(
                 "<8I",
@@ -420,6 +474,21 @@ def export_tllm(
                 tn = _to_np("think_norm.weight").astype("<f4")
                 assert tn.shape == (cfg.dim,)
                 f.write(tn.tobytes())
+            # 1h. Optional Vana v4 RRT depth-wise per-loop LoRA (FP32 [think_loops, span, rank, dim] x 2)
+            if has_rrt_lora:
+                span = think_end - think_start
+                ra = _to_np("rrt_A").astype("<f4")
+                rb = _to_np("rrt_B").astype("<f4")
+                assert ra.shape == (think_loops, span, rrt_rank, cfg.dim)
+                assert rb.shape == (think_loops, span, rrt_rank, cfg.dim)
+                f.write(ra.tobytes())
+                f.write(rb.tobytes())
+            # 1i. Optional Vana v4 MoR token-level recursion router (FP32 [dim] + [1] bias)
+            if has_mor_router:
+                mw = _to_np("mor_router.weight").astype("<f4").reshape(cfg.dim)
+                mb = _to_np("mor_router.bias").astype("<f4").reshape(1)
+                f.write(mw.tobytes())
+                f.write(mb.tobytes())
 
             # 2. Selective Persistence HOT ZONE (contiguous for 1-shot PSRAM pinning):
             #    tok_embeddings -> all attention [wq, wk, wv, wo] -> optional lm_head
@@ -534,7 +603,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Quantize and export TinyLlama to .tllm binary.")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--tokenizer", type=Path, required=True)
-    parser.add_argument("--quant", choices=["q4_0", "q8_0", "tq1_58", "q4_h"], default="q4_0")
+    parser.add_argument("--quant", choices=["q4_0", "q8_0", "tq1_58", "q4_h", "tq1_0"], default="q4_0")
     parser.add_argument("--min_snr_db", type=float, default=12.0, help="te-comp per-layer SNR warning threshold")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()

@@ -86,6 +86,8 @@ struct VoiceTts {
     char           tag_tail[16];
     BiquadState    res1, res2, res3;
     float          glottal_phase;
+    float          vibrato_phase;
+    float          warmth_lp;
     uint32_t       noise_rng;
     PhonemeParams  prev_params;
     char           stream_buf[128];
@@ -259,8 +261,11 @@ static size_t synth_phoneme(VoiceTts* tts,
         const float b2 = (tts->prev_params.b2 + alpha * (target.b2 - tts->prev_params.b2)) * 1.08f;
         const float b3 = (tts->prev_params.b3 + alpha * (target.b3 - tts->prev_params.b3)) * 1.08f;
 
-        /* Soft young-female glottal pulse (higher open quotient 0.52 + gentle vocal breathiness) */
-        tts->glottal_phase += f0_hz * dt;
+        /* Soft young-female glottal pulse + subtle 5.4 Hz natural vocal micro-vibrato */
+        tts->vibrato_phase += 5.4f * dt;
+        if (tts->vibrato_phase >= 1.0f) tts->vibrato_phase -= 1.0f;
+        const float f0_mod = f0_hz * (1.0f + 0.0065f * sinf(6.283185f * tts->vibrato_phase));
+        tts->glottal_phase += f0_mod * dt;
         if (tts->glottal_phase >= 1.0f) tts->glottal_phase -= 1.0f;
         const float glottal = (tts->glottal_phase < 0.52f)
                                   ? sinf((float)M_PI * (tts->glottal_phase / 0.52f))
@@ -268,15 +273,27 @@ static size_t synth_phoneme(VoiceTts* tts,
         const float breath = (target.voice_amp > 0.5f) ? (0.04f * next_noise(&tts->noise_rng)) : 0.0f;
         const float src = glottal * target.voice_amp + breath + next_noise(&tts->noise_rng) * target.noise_amp;
 
-        /* 3-formant parallel/cascade hybrid bank */
+        /* 3-formant parallel/cascade hybrid bank + warm 1-pole lip-radiation smoothing */
         const float y1 = biquad_resonator(&tts->res1, src, f1, b1);
         const float y2 = biquad_resonator(&tts->res2, y1 + 0.35f * src, f2, b2);
         const float y3 = biquad_resonator(&tts->res3, y2 + 0.15f * src, f3, b3);
 
-        /* Soft envelope taper at silence transitions to eliminate clicks */
+        /* 4 ms (64-sample) raised-cosine edge taper eliminates click artifacts */
         float env = 1.0f;
-        if (pid == PH_SIL) env = 0.0f;
-        float sample = (0.55f * y1 + 0.35f * y2 + 0.20f * y3) * env * gain;
+        if (pid == PH_SIL) {
+            env = 0.0f;
+        } else {
+            const size_t edge = (n_samples >= 128U) ? 64U : (n_samples / 2U);
+            if (edge > 0U && i < edge) {
+                env = 0.5f - 0.5f * cosf((float)M_PI * (float)i / (float)edge);
+            } else if (edge > 0U && i + edge >= n_samples) {
+                const size_t rem = n_samples - 1U - i;
+                env = 0.5f - 0.5f * cosf((float)M_PI * (float)rem / (float)edge);
+            }
+        }
+        const float raw_s = (0.55f * y1 + 0.35f * y2 + 0.20f * y3) * env * gain;
+        tts->warmth_lp = 0.72f * raw_s + 0.28f * tts->warmth_lp;
+        float sample = tts->warmth_lp;
         if (sample > 32767.0f) sample = 32767.0f;
         if (sample < -32767.0f) sample = -32767.0f;
         chunk[chunk_pos++] = (int16_t)sample;

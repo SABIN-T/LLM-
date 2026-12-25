@@ -33,16 +33,20 @@ from quantize_export import (
     TLLM_VERSION_3,
     QUANT_TQ1_58,
     QUANT_Q4_H,
+    QUANT_TQ1_0,
     FLAG_MOE,
     FLAG_LEVER_EXIT,
     FLAG_MFLASH_POOL,
     FLAG_QKNORM,
     FLAG_THINK_LOOP,
+    FLAG_RRT_LORA,
+    FLAG_MOR_ROUTER,
     export_tllm,
     pack_think_config,
     fwht_32_groups,
     quantize_q4_0_matrix,
     quantize_q4_h_matrix,
+    quantize_tq1_0_matrix,
     quantize_tq1_58_matrix,
 )
 from rl_think_align import simpo_step
@@ -596,6 +600,117 @@ def test_personaplex_duplex_and_colab_ready() -> None:
     print("      PASS: PersonaPlex C/C++ duplex stack, self-contained Colab notebook & spoken dataset verified!")
 
 
+def test_vana_v4_tq10_rrt_mor_end_to_end() -> None:
+    print("[11/11] Testing Vana v4 (43m_vana_v4, 5-trit TQ1_0, RRT LoRA, MoR skip & Node BrowserTinyLlm)...")
+    import subprocess
+
+    # 1. Exact 5-trit TQ1_0 pack/unpack round-trip parity & 30% Flash reduction vs TQ1_58
+    rng = np.random.default_rng(42)
+    w = rng.normal(0.0, 0.25, size=(16, 384)).astype(np.float32)
+    b_tq10, sqnr10, _, _ = quantize_tq1_0_matrix(w)
+    b_tq158, _, _, _ = quantize_tq1_58_matrix(w)
+    assert len(b_tq10) == 16 * (384 // 128) * 28, f"Unexpected TQ1_0 bytes: {len(b_tq10)}"
+    assert len(b_tq10) == int(len(b_tq158) * 0.70), "TQ1_0 must be exactly 30% smaller than TQ1_58!"
+    assert sqnr10 > 4.0, f"Unexpectedly low TQ1_0 SQNR: {sqnr10}"
+
+    # 2. Full 43m_vana_v4 preset hardware boundary check (<= 10.375 MB Flash, < 7.0 MB PSRAM)
+    cfg43 = TinyLlamaConfig(**PRESETS["43m_vana_v4"].__dict__)
+    m43 = TinyLlama(cfg43)
+    n_tot = m43.num_parameters()
+    n_act = m43.active_parameters()
+    assert n_tot > 42_000_000 and n_act < 12_000_000, f"Unexpected 43m_vana_v4 params: {n_tot}/{n_act}"
+    est_weights_mb = (n_tot * (28.0 / 128.0)) / (1024.0 * 1024.0)
+    est_total_mb = est_weights_mb + 0.50  # RRT LoRA + MoR + norms + tokenizer
+    assert est_total_mb <= 10.10, f"43m_vana_v4 Flash {est_total_mb:.2f} MB exceeds safe 10.10 MB cap!"
+    print(
+        f"      - 43m_vana_v4: total={n_tot/1e6:.2f}M active={n_act/1e6:.2f}M "
+        f"eff_layers={m43.effective_layers()} est_flash={est_total_mb:.2f} MB (TQ1_0)"
+    )
+
+    # 3. Mini Vana v4 (dim=128 -> % 128 == 0 for TQ1_0) forward/backward + export + real Node BrowserTinyLlm run!
+    torch.manual_seed(2027)
+    mini_cfg = TinyLlamaConfig(
+        dim=128, hidden_dim=256, n_layers=4, n_heads=4, n_kv_heads=2,
+        vocab_size=128, max_seq_len=64, n_experts=4, n_experts_active=2,
+        expert_hidden_dim=128, early_exit_layer=2, use_subln=True,
+        use_mflash_pool=True, use_qk_norm=True, think_loops=3, think_start=1, think_end=3,
+        logit_softcap=30.0, rrt_lora_rank=8, use_mor_router=True, quant_mode="bitnet_158",
+    )
+    mini = TinyLlama(mini_cfg)
+    x = torch.randint(6, 120, (2, 16))
+    y = torch.roll(x, shifts=-1, dims=1)
+    logits, loss = mini(x, y)
+    assert math.isfinite(float(loss.item())) and logits.shape == (2, 16, 128)
+    loss.backward()
+    assert mini.rrt_A.grad is not None and mini.rrt_B.grad is not None, "RRT LoRA grads missing!"
+    assert mini.mor_router.weight.grad is not None and mini.mor_router.bias.grad is not None, "MoR grads missing!"
+    with torch.no_grad():
+        mini.rrt_B.normal_(0.0, 0.01)
+
+    tok_blob = struct.pack("<I6I", 4, 0, 1, 2, 3, 4, 5)
+    for tid in range(128):
+        tok_blob += struct.pack("<fH", -100.0, 1) + b"a"
+    while (64 + len(tok_blob)) % 16 != 0:
+        tok_blob += b"\x00"
+
+    with tempfile.TemporaryDirectory() as td:
+        out_p = Path(td) / "mini_vana_v4_tq10.tllm"
+        info = export_tllm(mini_cfg, mini.state_dict(), tok_blob, "tq1_0", out_p)
+        raw = out_p.read_bytes()
+        hdr = struct.unpack("<12Iff2I", raw[:64])
+        assert hdr[0] == TLLM_MAGIC and hdr[1] == TLLM_VERSION_3 and hdr[2] == QUANT_TQ1_0
+        assert (hdr[11] & FLAG_RRT_LORA) and (hdr[11] & FLAG_MOR_ROUTER)
+        ext = struct.unpack("<8I", raw[hdr[15] : hdr[15] + 32])
+        assert ((ext[7] >> 20) & 0xFF) == 8, "RRT LoRA rank not packed into think_config[27:20]!"
+
+        # Real Node.js BrowserTinyLlm execution test directly against web/index.html
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        m_cls = re.search(r"(class BrowserTinyLlm\s*\{[\s\S]*?\n    \})\n\n    /\* -+", html)
+        assert m_cls, "Could not extract BrowserTinyLlm class from web/index.html"
+        node_test = (
+            "const fs = require('fs');\n"
+            "function isNougatRepCollapsed() { return false; }\n"
+            "function toSpokenEnglish(s) { return s; }\n"
+            + m_cls.group(1)
+            + "\nconst buf = fs.readFileSync(process.argv[1]);\n"
+            "const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);\n"
+            "const llm = new BrowserTinyLlm();\n"
+            "const hdr = llm.loadFromArrayBuffer(ab, 'mini_v4.tllm');\n"
+            "if (hdr.quantType !== 5 || !hdr.hasRrtLora || !hdr.hasMorRouter || hdr.rrtLoraRank !== 8) process.exit(2);\n"
+            "llm.forwardToken(1, 0, true, 3);\n"
+            "if (!Number.isFinite(llm.logits[0])) process.exit(3);\n"
+            "llm.morB = -5.0;\n"
+            "llm.forwardToken(7, 1, true, 3);\n"
+            "if (!Number.isFinite(llm.logits[0])) process.exit(4);\n"
+            "llm.morB = 2.0;\n"
+            "llm.forwardToken(9, 2, true, 3);\n"
+            "if (!Number.isFinite(llm.logits[0])) process.exit(5);\n"
+            "console.log('NODE_VANA_V4_OK logits0=' + llm.logits[0].toFixed(4));\n"
+        )
+        proc = subprocess.run(["node", "-e", node_test, str(out_p)], capture_output=True, text=True, check=True)
+        assert "NODE_VANA_V4_OK" in proc.stdout, f"Node test failed: {proc.stdout} {proc.stderr}"
+
+    # 4. C runtime Vana v4 symbols & brace balance
+    for rel, syms in [
+        ("components/tiny_llm/include/tiny_llm_format.h", ("TLLM_QUANT_TQ1_0", "TLLM_FLAG_RRT_LORA", "TLLM_FLAG_MOR_ROUTER", "tllm_rrt_lora_rank")),
+        ("components/tiny_llm/src/tiny_llm_simd_ref.c", ("kTrit5Lut", "tiny_llm_unpack_tq10_row")),
+        ("components/tiny_llm/src/tiny_llm_runtime.c", ("apply_rrt_lora_inplace", "copy_kv_slot", "has_rrt_lora", "has_mor_router")),
+    ]:
+        txt = (ROOT / rel).read_text(encoding="utf-8")
+        for s in syms:
+            assert s in txt, f"Missing {s} in {rel}"
+        clean = re.sub(r"//.*", "", re.sub(r"/\*[\s\S]*?\*/", "", txt))
+        clean = re.sub(r'"(?:\\.|[^"\\])*"', '""', clean)
+        clean = re.sub(r"'(?:\\.|[^'\\])*'", "''", clean)
+        assert clean.count("{") == clean.count("}"), f"Unbalanced braces in {rel}"
+
+    # 5. Colab notebook TRAIN_MODE & Vana v4 check
+    nb_txt = (ROOT / "tools/llm_train/train_colab.ipynb").read_text(encoding="utf-8")
+    nb = json.loads(nb_txt)
+    assert "TRAIN_MODE" in nb_txt and "43m_vana_v4" in nb_txt and "tq1_0" in nb_txt and "SKIP_EXISTING" in nb_txt
+    print(f"      PASS: TQ1_0 (30% smaller) + RRT LoRA + MoR skip + {proc.stdout.strip()} + Colab fast/best modes OK!")
+
+
 def main() -> None:
     test_bitdistill_and_subln()
     test_quantizers_and_fwht()
@@ -607,7 +722,8 @@ def main() -> None:
     test_v3_runtime_and_web_ui_js()
     test_deep_thinking_qknorm_loops_and_simpo()
     test_personaplex_duplex_and_colab_ready()
-    print("\nALL 10 RESEARCH-UPGRADE VERIFICATION SUITES PASSED!")
+    test_vana_v4_tq10_rrt_mor_end_to_end()
+    print("\nALL 11 RESEARCH-UPGRADE VERIFICATION SUITES PASSED!")
 
 
 if __name__ == "__main__":

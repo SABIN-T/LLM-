@@ -109,6 +109,25 @@ static VoicePersonaId map_voice_persona(const std::string& name) {
     return VOICE_PERSONA_NATF_MENTOR;
 }
 
+/* Difficulty-aware recurrent loop routing: 1 loop (6L, ~2x faster) for quick lookups,
+ * 2 loops (9L) for normal concepts, 3 loops (12L) for derivations/why/compare queries. */
+static uint32_t select_adaptive_think_loops(const std::string& q) {
+    const std::string low = webui::to_lower_copy(q);
+    if (low.find("derive") != std::string::npos || low.find("prove") != std::string::npos ||
+        low.find("compare") != std::string::npos || low.find("paradox") != std::string::npos ||
+        low.find("step by step") != std::string::npos || low.find("why ") != std::string::npos) {
+        return 3U;
+    }
+    size_t words = 1U;
+    for (char c : low) {
+        if (c == ' ') ++words;
+    }
+    if (words <= 7U && low.find("explain") == std::string::npos && low.find("how ") == std::string::npos) {
+        return 1U;
+    }
+    return 2U;
+}
+
 static odl::AgentClass map_agent_name_to_class(const std::string& name) {
     const std::string n = webui::to_lower_copy(name);
     if (n.find("daily") != std::string::npos || n.find("friend") != std::string::npos) return odl::AgentClass::DailyFriend;
@@ -505,6 +524,7 @@ static webui::WebAskResponse run_rag_pipeline(const std::string& question,
     }
     job.params.repetition_penalty = 1.15f;
     job.params.max_new_tokens     = 80;
+    job.params.think_loops_override = select_adaptive_think_loops(resolved_q);
     job.params.seed               = static_cast<uint32_t>(esp_timer_get_time() & 0xFFFFFFFFU) | 1U;
     job.stream_to_tts = speak_reply && (g_tts != nullptr);
     job.done_sem      = xSemaphoreCreateBinary();

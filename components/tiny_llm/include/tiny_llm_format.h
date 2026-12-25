@@ -15,7 +15,10 @@ extern "C" {
 #define TLLM_QUANT_Q4_0     2U
 #define TLLM_QUANT_TQ1_58   3U  /* 1.58-bit ternary BitNet b1.58 (group_size=32, 10 B/block) */
 #define TLLM_QUANT_Q4_H     4U  /* Hadamard-rotated Cactus Quants Q4_0 (group_size=32, 18 B/block) */
+#define TLLM_QUANT_TQ1_0    5U  /* 5-trit/byte BitNet ternary (128 weights, 28 B/block = 1.75 b/w) */
 #define TLLM_GROUP_SIZE     32U
+#define TLLM_TQ1_0_BLOCK_WEIGHTS 128U
+#define TLLM_TQ1_0_BLOCK_BYTES   28U
 #define TLLM_FLAG_TIED_EMB     (1U << 0)
 #define TLLM_FLAG_SUBLN        (1U << 1)  /* BitDistill SubLN RMSNorm before wo & w2 */
 #define TLLM_FLAG_INT4_KV      (1U << 2)  /* te-comp INT4 KV cache enabled */
@@ -24,6 +27,8 @@ extern "C" {
 #define TLLM_FLAG_MFLASH_POOL  (1U << 5)  /* MFlashKV 4x Softmax Pool sparse KV indexer */
 #define TLLM_FLAG_QKNORM       (1U << 6)  /* Gemma-3 / Qwen3 per-head QK-Norm before RoPE */
 #define TLLM_FLAG_THINK_LOOP   (1U << 7)  /* Huginn-style recurrent latent-thinking loop */
+#define TLLM_FLAG_RRT_LORA     (1U << 8)  /* Vana v4 RRT depth-wise per-loop LoRA adapters */
+#define TLLM_FLAG_MOR_ROUTER   (1U << 9)  /* Vana v4 MoR token-level recursion skip router */
 
 /* Fixed special token indices in the embedded tokenizer */
 #define TLLM_SPEC_PAD   0
@@ -84,6 +89,7 @@ static inline uint32_t tllm_think_loops(uint32_t cfg) {
 static inline uint32_t tllm_think_start(uint32_t cfg) { return (cfg >> 4) & 0xFU; }
 static inline uint32_t tllm_think_end(uint32_t cfg)   { return (cfg >> 8) & 0xFU; }
 static inline float    tllm_logit_softcap(uint32_t cfg) { return (float)((cfg >> 12) & 0xFFU); }
+static inline uint32_t tllm_rrt_lora_rank(uint32_t cfg) { return (cfg >> 20) & 0xFFU; }
 
 /* Bit-exact IEEE-754 binary16 -> binary32 conversion (no hardware FP16 required). */
 static inline float tllm_f16_to_f32(uint16_t h) {
@@ -126,6 +132,9 @@ static inline size_t tllm_quant_block_bytes(uint32_t quant_type) {
 }
 
 static inline size_t tllm_quant_row_bytes(uint32_t cols, uint32_t quant_type) {
+    if (quant_type == TLLM_QUANT_TQ1_0) {
+        return (size_t)(cols / TLLM_TQ1_0_BLOCK_WEIGHTS) * TLLM_TQ1_0_BLOCK_BYTES;
+    }
     return (size_t)(cols / TLLM_GROUP_SIZE) * tllm_quant_block_bytes(quant_type);
 }
 

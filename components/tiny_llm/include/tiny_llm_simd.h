@@ -55,6 +55,12 @@ void tiny_llm_unpack_tq158_row(const uint8_t* raw_row,
                                float* w_scales_out,
                                int dim);
 
+/** Unpack one 5-trit/byte ternary (TQ1_0, 28 B / 128 weights) row into int8[-1,0,+1] + FP32 scales. */
+void tiny_llm_unpack_tq10_row(const uint8_t* raw_row,
+                              int8_t* w_s8_out,
+                              float* w_scales_out,
+                              int dim);
+
 /** Unpack one Q8_0 weight row into 16-byte aligned signed int8[-127..+127] + FP32 block scales. */
 void tiny_llm_unpack_q8_row(const uint8_t* raw_row,
                             int8_t* w_s8_out,

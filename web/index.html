@@ -381,8 +381,9 @@
     <div class="field">
       <label for="thinkModeSelect">Thinking Depth</label>
       <select id="thinkModeSelect">
+        <option value="auto" selected>Auto (Adaptive 1-3 loops)</option>
         <option value="fast">Fast (1 loop)</option>
-        <option value="balanced" selected>Balanced (2 loops)</option>
+        <option value="balanced">Balanced (2 loops)</option>
         <option value="deep">Deep (3 loops)</option>
       </select>
     </div>
@@ -578,7 +579,8 @@
 
     function trySolvePhysicsNumerical(raw) {
       const q = String(raw || "").toLowerCase();
-      const nums = (q.match(/-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/g) || []).map(Number).filter(Number.isFinite);
+      const qNoDim = q.replace(/\b[123]d\b/g, " ");
+      const nums = (qNoDim.match(/-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/g) || []).map(Number).filter(Number.isFinite);
       const fmt = (v) => (Math.abs(v) >= 1e5 || (Math.abs(v) > 0 && Math.abs(v) < 1e-3))
         ? toSpokenEnglish(v.toExponential(3))
         : Number(v.toFixed(3)).toString();
@@ -631,20 +633,110 @@
           return `By Bragg's law, lambda equals two d times sine of theta. For spacing ${d} angstroms at ${deg} degrees, the first-order wavelength is ${fmt(lam)} angstroms.`;
         }
       }
+      // 8. Series RLC resonance f_0 = 1 / (2*pi*sqrt(L*C))
+      if (/\b(rlc|resonanc|resonant)\b/.test(q) && nums.length >= 2 && nums[0] > 0 && nums[1] > 0) {
+        let L = nums[0], C = nums[1];
+        if (/\bmh\b|millihenr/.test(q)) L *= 1e-3; else if (/\buh\b|microhenr/.test(q)) L *= 1e-6;
+        if (/\buf\b|microfarad/.test(q)) C *= 1e-6; else if (/\bnf\b|nanofarad/.test(q)) C *= 1e-9; else if (/\bpf\b|picofarad/.test(q)) C *= 1e-12;
+        const f0 = 1 / (2 * Math.PI * Math.sqrt(L * C));
+        return `At resonance, f naught equals one over two pi times square root of L C, giving ${fmt(f0)} hertz.`;
+      }
+      // 9. Radioactive half-life remaining fraction N(t)/N_0 = (1/2)^(t / T_half)
+      if (/\bhalf[\s-]?life\b/.test(q) && nums.length >= 2 && nums[0] > 0 && nums[1] > 0) {
+        const thalf = nums[0], elapsed = nums[1];
+        const pct = 100 * Math.pow(0.5, elapsed / thalf);
+        return `After ${elapsed} units with half-life ${thalf}, that is ${fmt(elapsed / thalf)} half-lives, leaving ${fmt(pct)} percent of the original nuclei.`;
+      }
+      // 10. 1D infinite potential well E_n = n^2 * E_1
+      if (/\b(infinite\s+well|box|potential\s+well)\b/.test(q) && nums.length >= 2) {
+        const nm = q.match(/\bn\s*(?:=|equals|is)\s*(\d+)/);
+        const n = nm ? parseInt(nm[1], 10) : Math.round(nums[1]);
+        const e1 = nums.find(x => x !== n && x > 0) || nums[0];
+        if (n >= 1 && e1 > 0) {
+          return `In a 1D infinite well, E n equals n squared times E one. Multiplying ${n * n} by ${e1} gives ${fmt(e1 * n * n)} electron volts.`;
+        }
+      }
+      // 11. Quantum harmonic oscillator E_n = (n + 1/2)*hbar*omega
+      if (/\bharmonic\s+oscillator\b/.test(q) && nums.length >= 2) {
+        const hw = nums[0], n = Math.round(Math.abs(nums[1]));
+        if (hw > 0 && n <= 20) {
+          return `For a quantum harmonic oscillator, E n equals n plus one half times h bar omega, giving ${fmt((n + 0.5) * hw)} electron volts.`;
+        }
+      }
+      // 12. Ohm's law V = I * R
+      if (/\bohm/.test(q) && nums.length >= 2) {
+        if (/\bcurrent\b/.test(q) && /\bvoltage\b|\bvolt\b/.test(q) && !/\bresistance\b/.test(q)) {
+          return `By Ohm's law, resistance R equals V over I, which is ${fmt(nums[0] / nums[1])} ohms.`;
+        }
+        return `By Ohm's law, V equals I times R, giving ${fmt(nums[0] * nums[1])} volts and power ${fmt(nums[0] * nums[0] * nums[1])} watts.`;
+      }
+      // 13. Simple pendulum period T = 2*pi*sqrt(L / g)
+      if (/\bpendulum\b/.test(q) && /\b(period|time)\b/.test(q) && nums.length >= 1 && nums[0] > 0) {
+        const T = 2 * Math.PI * Math.sqrt(nums[0] / 9.80665);
+        return `For a simple pendulum of length ${nums[0]} meters, T equals two pi times square root of L over g, giving ${fmt(T)} seconds.`;
+      }
+      // 14. Wien's displacement law lambda_max = 2.89777e-3 / T
+      if (/\bwien\b/.test(q) && nums.length >= 1 && nums[0] > 0) {
+        const lamNm = (2.89777e-3 / nums[0]) * 1e9;
+        return `By Wien's displacement law, lambda max equals 2.898 times 10 to the minus 3 meter kelvin over T, giving ${fmt(lamNm)} nanometers at ${nums[0]} kelvin.`;
+      }
+      // 15. Stefan-Boltzmann radiative flux j = sigma * T^4
+      if (/\bstefan[\s-]?boltzmann\b/.test(q) && nums.length >= 1 && nums[0] > 0) {
+        const flux = 5.67037e-8 * Math.pow(nums[0], 4);
+        return `By the Stefan-Boltzmann law, radiated power per unit area sigma T to the 4 at ${nums[0]} kelvin is ${fmt(flux)} watts per square meter.`;
+      }
+      // 16. Brewster's angle tan(theta_B) = n2 / n1
+      if (/\bbrewster\b/.test(q) && nums.length >= 1 && nums[0] > 0) {
+        const n2 = nums[0], n1 = nums.length >= 2 && nums[1] > 0 ? nums[1] : 1.0;
+        const deg = Math.atan(n2 / n1) * 180 / Math.PI;
+        return `By Brewster's law, tangent of theta B equals n two over n one, giving a Brewster angle of ${fmt(deg)} degrees.`;
+      }
+      // 17. Kinetic energy K = 0.5 * m * v^2
+      if (/\bkinetic\s+energy\b/.test(q) && nums.length >= 2 && nums[0] > 0) {
+        const K = 0.5 * nums[0] * nums[1] * nums[1];
+        return `Kinetic energy K equals one half m v squared. With mass ${nums[0]} kilograms and speed ${nums[1]} meters per second, K equals ${fmt(K)} joules.`;
+      }
+      // 18. Ideal gas pressure P = n*R*T / V (given n, T, V)
+      if (/\bideal\s+gas\b/.test(q) && nums.length >= 3 && nums[2] > 0) {
+        const P = (nums[0] * 8.31446 * nums[1]) / nums[2];
+        return `Using the ideal gas law P V equals n R T with R equal to 8.314 joules per mole kelvin, pressure is ${fmt(P)} pascals.`;
+      }
+      // 19. Escape velocity v_esc = sqrt(2*G*M/R)
+      if (/\bescape\s+velocity\b/.test(q) && nums.length >= 2 && nums[1] > 0) {
+        const v = Math.sqrt(2 * 6.6743e-11 * nums[0] / nums[1]);
+        return `Using escape velocity equals square root of two G M over R, the result is ${fmt(v)} meters per second.`;
+      }
+      // 20. Rayleigh resolution limit theta_min = 1.22 * lambda / D
+      if (/\brayleigh\b/.test(q) && nums.length >= 2 && nums[1] > 0) {
+        const th = 1.22 * nums[0] / nums[1];
+        return `By Rayleigh's criterion, theta min equals 1.22 lambda over D, giving ${fmt(th)} radians.`;
+      }
       return "";
     }
 
     function trySolveGeneralMath(raw) {
-      const m = String(raw || "").toLowerCase().match(/(?:what is|calculate|compute|solve|evaluate)?\s*([\d.\s+\-*/^()]+)$/);
+      const m = String(raw || "").toLowerCase().match(/(?:what is|calculate|compute|solve|evaluate)?\s*([\da-z.\s+\-*/^()]+)$/);
       if (!m) return "";
-      const expr = m[1].trim().replace(/\^/g, "**");
-      if (!/\d/.test(expr) || !/[+\-*/]/.test(expr) || !/^[\d.\s+\-*/()]+$/.test(expr)) return "";
-      if (expr.length > 64) return "";
+      let expr = m[1].trim();
+      if (!/\d/.test(expr) || !/[+\-*/^]|sqrt|sin|cos|tan|log|ln|exp/.test(expr)) return "";
+      if (expr.length > 72) return "";
+      expr = expr
+        .replace(/\bpi\b/g, "Math.PI")
+        .replace(/\bsqrt\s*\(/g, "Math.sqrt(")
+        .replace(/\bsin\s*\(/g, "Math.sin(")
+        .replace(/\bcos\s*\(/g, "Math.cos(")
+        .replace(/\btan\s*\(/g, "Math.tan(")
+        .replace(/\bln\s*\(/g, "Math.log(")
+        .replace(/\blog\s*\(/g, "Math.log10(")
+        .replace(/\bexp\s*\(/g, "Math.exp(")
+        .replace(/\^/g, "**");
+      const stripped = expr.replace(/Math\.(PI|sqrt|sin|cos|tan|log10|log|exp)/g, "");
+      if (!/^[\d.\s+\-*/()]+$/.test(stripped)) return "";
       try {
         const val = Function("\"use strict\"; return (" + expr + ");")();
         if (typeof val === "number" && Number.isFinite(val)) {
           const nice = Math.abs(val) >= 1e5 || (Math.abs(val) > 0 && Math.abs(val) < 1e-3)
-            ? val.toExponential(3)
+            ? toSpokenEnglish(val.toExponential(3))
             : Number(val.toFixed(4)).toString();
           return `That comes out to ${nice}.`;
         }
@@ -718,19 +810,40 @@
         return true;
       }
 
-      query(question, k = 3) {
+      query(question, k = 5) {
         const qhv = this.encode(question);
-        const qWords = new Set(String(question || "").toLowerCase().split(/\W+/).filter(w => w.length >= 3));
+        const qWords = Array.from(new Set(String(question || "").toLowerCase().split(/\W+/).filter(w => w.length >= 3)));
+        const N = Math.max(1, this.facts.length);
+        const df = new Map();
+        for (const w of qWords) {
+          let c = 0;
+          for (const f of this.facts) if ((f.subject + " " + f.text).toLowerCase().includes(w)) c++;
+          df.set(w, c);
+        }
         const scored = this.facts.map((f, idx) => {
-          let s = this.similarity(qhv, this.hvs[idx]);
+          const hdcSim = this.similarity(qhv, this.hvs[idx]);
           const low = (f.subject + " " + f.text).toLowerCase();
-          let kw = 0;
-          for (const w of qWords) if (low.includes(w)) kw++;
-          s += Math.min(0.45, kw * 0.14);
-          return { ...f, sim: s };
+          let bm25 = 0;
+          for (const w of qWords) {
+            if (low.includes(w)) {
+              const idf = Math.log(1 + (N - (df.get(w) || 0) + 0.5) / ((df.get(w) || 0) + 0.5));
+              bm25 += idf * 0.12;
+            }
+          }
+          return { ...f, sim: hdcSim + Math.min(0.65, bm25) };
         });
         scored.sort((a, b) => b.sim - a.sim);
-        return scored.slice(0, k);
+        // Diversify top-k chunks so multi-paragraph chapters do not repeat the same snippet
+        const picked = [];
+        const seenPrefixes = new Set();
+        for (const item of scored) {
+          const key = item.text.slice(0, 64).toLowerCase();
+          if (seenPrefixes.has(key)) continue;
+          seenPrefixes.add(key);
+          picked.push(item);
+          if (picked.length >= k) break;
+        }
+        return picked;
       }
 
       save() {
@@ -797,11 +910,45 @@
         for (let i = 0; i < 32; i++) arr[offset + i] *= inv;
       }
 
+      static getTrit5Lut() {
+        if (BrowserTinyLlm._trit5Lut) return BrowserTinyLlm._trit5Lut;
+        const lut = new Int8Array(256 * 5);
+        for (let v = 0; v < 243; v++) {
+          let rem = v;
+          for (let k = 0; k < 5; k++) {
+            lut[v * 5 + k] = (rem % 3) - 1;
+            rem = (rem / 3) | 0;
+          }
+        }
+        BrowserTinyLlm._trit5Lut = lut;
+        return lut;
+      }
+
       static readQuantMatrix(u8, dv, off, rows, cols, quantType) {
         const out = new Float32Array(rows * cols);
         const groups = cols / 32;
         let idx = 0;
-        if (quantType === 3) {
+        if (quantType === 5) {
+          const lut = BrowserTinyLlm.getTrit5Lut();
+          const blocks128 = cols / 128;
+          for (let r = 0; r < rows; r++) {
+            for (let b = 0; b < blocks128; b++) {
+              const sc = BrowserTinyLlm.f16ToF32(dv.getUint16(off, true)); off += 2;
+              for (let j = 0; j < 25; j++) {
+                const lo = u8[off++] * 5;
+                out[idx++] = lut[lo] * sc;
+                out[idx++] = lut[lo + 1] * sc;
+                out[idx++] = lut[lo + 2] * sc;
+                out[idx++] = lut[lo + 3] * sc;
+                out[idx++] = lut[lo + 4] * sc;
+              }
+              const loLast = u8[off++] * 5;
+              out[idx++] = lut[loLast] * sc;
+              out[idx++] = lut[loLast + 1] * sc;
+              out[idx++] = lut[loLast + 2] * sc;
+            }
+          }
+        } else if (quantType === 3) {
           for (let r = 0; r < rows; r++) {
             for (let g = 0; g < groups; g++) {
               const sc = BrowserTinyLlm.f16ToF32(dv.getUint16(off, true)); off += 2;
@@ -871,6 +1018,8 @@
         hdr.hasMflash = (hdr.flags & 32) !== 0;
         hdr.useQkNorm = (hdr.flags & 64) !== 0;
         hdr.hasThinkLoop = (hdr.flags & 128) !== 0;
+        hdr.hasRrtLora = (hdr.flags & 256) !== 0;
+        hdr.hasMorRouter = (hdr.flags & 512) !== 0;
         this.hdr = hdr;
 
         let off = hdr.tokenizerOffset + 4;
@@ -897,7 +1046,7 @@
           return arr;
         };
         hdr.nExperts = 0; hdr.nExpertsActive = 0; hdr.expertHiddenDim = 0;
-        hdr.thinkLoops = 1; hdr.thinkStart = 0; hdr.thinkEnd = 0; hdr.logitSoftcap = 0;
+        hdr.thinkLoops = 1; hdr.thinkStart = 0; hdr.thinkEnd = 0; hdr.logitSoftcap = 0; hdr.rrtLoraRank = 0;
         if (hdr.isV3) {
           hdr.nExperts = dv.getUint32(off, true);
           hdr.nExpertsActive = dv.getUint32(off + 4, true);
@@ -912,6 +1061,7 @@
           hdr.thinkStart = (tc >> 4) & 0xF;
           hdr.thinkEnd = (tc >> 8) & 0xF;
           hdr.logitSoftcap = (tc >> 12) & 0xFF;
+          hdr.rrtLoraRank = (tc >> 20) & 0xFF;
         }
         hdr.ffnSubDim = (hdr.isMoe && hdr.expertHiddenDim > 0) ? hdr.expertHiddenDim : hdr.hiddenDim;
 
@@ -950,6 +1100,18 @@
           }
         }
         this.thinkNorm = (hdr.isV3 && hdr.hasThinkLoop) ? readF32(hdr.dim) : null;
+        this.rrtA = null; this.rrtB = null; this.rrtH = null;
+        if (hdr.isV3 && hdr.hasThinkLoop && hdr.hasRrtLora && hdr.rrtLoraRank > 0) {
+          const rrtFloats = hdr.thinkLoops * (hdr.thinkEnd - hdr.thinkStart) * hdr.rrtLoraRank * hdr.dim;
+          this.rrtA = readF32(rrtFloats);
+          this.rrtB = readF32(rrtFloats);
+          this.rrtH = new Float32Array(hdr.rrtLoraRank);
+        }
+        this.morW = null; this.morB = 0;
+        if (hdr.isV3 && hdr.hasThinkLoop && hdr.hasMorRouter) {
+          this.morW = readF32(hdr.dim);
+          this.morB = readF32(1)[0];
+        }
 
         let qm = BrowserTinyLlm.readQuantMatrix(u8, dv, off, hdr.vocabSize, hdr.dim, hdr.quantType);
         this.tokEmb = qm.mat; off = qm.nextOff;
@@ -1015,6 +1177,7 @@
         this.xb = new Float32Array(hdr.dim);
         this.xb2 = new Float32Array(hdr.dim);
         this.xEntry = new Float32Array(hdr.dim);
+        this.xPrev = new Float32Array(hdr.dim);
         this.moeAcc = new Float32Array(hdr.dim);
         this.q = new Float32Array(hdr.dim);
         this.k = new Float32Array(hdr.kvDim);
@@ -1204,8 +1367,28 @@
         }
       }
 
+      applyRrtLora(loopR, layerIdx) {
+        if (!this.rrtA || !this.rrtB || !this.rrtH) return;
+        const { dim, thinkLoops, thinkStart, thinkEnd, rrtLoraRank } = this.hdr;
+        const span = thinkEnd - thinkStart;
+        if (loopR >= thinkLoops || layerIdx >= span) return;
+        const base = (loopR * span + layerIdx) * rrtLoraRank * dim;
+        const x = this.x, A = this.rrtA, B = this.rrtB, h = this.rrtH;
+        for (let k = 0; k < rrtLoraRank; k++) {
+          let acc = 0;
+          const ko = base + k * dim;
+          for (let i = 0; i < dim; i++) acc += x[i] * A[ko + i];
+          h[k] = acc;
+        }
+        for (let i = 0; i < dim; i++) {
+          let delta = 0;
+          for (let k = 0; k < rrtLoraRank; k++) delta += h[k] * B[base + k * dim + i];
+          x[i] += delta;
+        }
+      }
+
       forwardToken(tokenId, pos, computeLogits = true, thinkLoopsOverride = 0) {
-        const { dim, nLayers, vocabSize, rmsEps, hasThinkLoop, thinkLoops, thinkStart, thinkEnd, logitSoftcap } = this.hdr;
+        const { dim, kvDim, nLayers, vocabSize, rmsEps, hasThinkLoop, hasMorRouter, thinkLoops, thinkStart, thinkEnd, logitSoftcap } = this.hdr;
         const x = this.x, embOff = tokenId * dim;
         for (let i = 0; i < dim; i++) x[i] = this.tokEmb[embOff + i];
         const loops = hasThinkLoop ? Math.max(1, Math.min(3, thinkLoopsOverride || thinkLoops)) : 1;
@@ -1213,7 +1396,26 @@
           const span = thinkEnd - thinkStart;
           for (let l = 0; l < thinkStart; l++) this.runLayer(l, l, pos);
           this.xEntry.set(x);
+
+          let morGate = 1.0, skipExtra = false;
+          if (hasMorRouter && this.morW) {
+            let z = this.morB;
+            for (let i = 0; i < dim; i++) z += this.xEntry[i] * this.morW[i];
+            morGate = 1.0 / (1.0 + Math.exp(-z));
+            if (morGate < 0.35) skipExtra = true;
+          }
+
           for (let r = 0; r < loops; r++) {
+            if (r > 0 && skipExtra) {
+              const cacheOff = pos * kvDim;
+              for (let l = thinkStart; l < thinkEnd; l++) {
+                const kvL = nLayers + (r - 1) * span + (l - thinkStart);
+                this.keyCache[kvL].set(this.keyCache[l].subarray(cacheOff, cacheOff + kvDim), cacheOff);
+                this.valCache[kvL].set(this.valCache[l].subarray(cacheOff, cacheOff + kvDim), cacheOff);
+              }
+              continue;
+            }
+            if (r > 0 && hasMorRouter) this.xPrev.set(x);
             if (r > 0) {
               BrowserTinyLlm.rmsnorm(this.xb, x, this.thinkNorm, rmsEps);
               for (let i = 0; i < dim; i++) x[i] = 0.5 * (this.xEntry[i] + this.xb[i]);
@@ -1221,6 +1423,11 @@
             for (let l = thinkStart; l < thinkEnd; l++) {
               const kvL = r === 0 ? l : (nLayers + (r - 1) * span + (l - thinkStart));
               this.runLayer(l, kvL, pos);
+              if (this.rrtA) this.applyRrtLora(r, l - thinkStart);
+            }
+            if (r > 0 && hasMorRouter) {
+              const om = 1.0 - morGate;
+              for (let i = 0; i < dim; i++) x[i] = morGate * x[i] + om * this.xPrev[i];
             }
           }
           for (let l = thinkEnd; l < nLayers; l++) this.runLayer(l, l, pos);
@@ -1311,6 +1518,7 @@
         }
         for (let p = reuse; p < promptIds.length; p++) {
           if (this.abortFlag) return { answer: "", aborted: true };
+          if ((p & 3) === 0) await new Promise(r => setTimeout(r, 0));
           this.forwardToken(promptIds[p], p, p === promptIds.length - 1, loopsOvr);
         }
 
@@ -1325,7 +1533,7 @@
           out += this.decodeToken(nextId);
           if (isNougatRepCollapsed(out, recentIds)) break;
           if (gen >= maxNew || pos + 1 >= this.hdr.maxSeqLen) break;
-          if ((gen & 3) === 0) await new Promise(r => setTimeout(r, 0));
+          if ((gen & 1) === 0) await new Promise(r => setTimeout(r, 0));
           if (this.abortFlag) break;
           this.forwardToken(nextId, pos, true, loopsOvr);
           pos++;
@@ -1677,11 +1885,33 @@
       const buf = new Uint8Array(await file.arrayBuffer());
       const raw = new TextDecoder("latin1").decode(buf);
       const chunks = [];
-      const litRe = /\(([^()\\]{4,240})\)\s*Tj/g;
-      let m;
-      while ((m = litRe.exec(raw)) !== null) {
-        const cleaned = m[1].replace(/[^\x20-\x7E]/g, " ").replace(/\s+/g, " ").trim();
-        if (cleaned.length >= 6) chunks.push(cleaned);
+      const extractTj = (src) => {
+        const litRe = /\(([^()\\]{4,240})\)\s*Tj/g;
+        let m;
+        while ((m = litRe.exec(src)) !== null) {
+          const cleaned = m[1].replace(/[^\x20-\x7E]/g, " ").replace(/\s+/g, " ").trim();
+          if (cleaned.length >= 6) chunks.push(cleaned);
+        }
+      };
+      extractTj(raw);
+      // Native browser FlateDecode decompression for compressed PDF streams (zero external CDN!)
+      if (chunks.length < 10 && typeof DecompressionStream !== "undefined") {
+        const streamRe = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+        let sm, tries = 0;
+        while ((sm = streamRe.exec(raw)) !== null && tries < 60) {
+          tries++;
+          try {
+            const sStr = sm[1];
+            const bytes = new Uint8Array(sStr.length);
+            for (let i = 0; i < sStr.length; i++) bytes[i] = sStr.charCodeAt(i) & 0xFF;
+            const ds = new DecompressionStream("deflate");
+            const writer = ds.writable.getWriter();
+            writer.write(bytes);
+            writer.close();
+            const out = await new Response(ds.readable).text();
+            extractTj(out);
+          } catch (_) {}
+        }
       }
       return chunks.join(" ");
     }
@@ -1844,10 +2074,14 @@
         });
       }
 
-      thinkLoopsForMode() {
+      thinkLoopsForMode(question = "") {
         const v = this.els.thinkModeSelect.value;
         if (v === "fast") return 1;
+        if (v === "balanced") return 2;
         if (v === "deep") return 3;
+        const low = String(question || "").toLowerCase();
+        if (/\b(derive|prove|compare|paradox|step by step|why)\b/.test(low)) return 3;
+        if (low.split(/\s+/).length <= 7 && !/\b(explain|how)\b/.test(low)) return 1;
         return 2;
       }
 
@@ -1970,17 +2204,17 @@
         }
 
         if (!reply) {
-          const hits = this.brain.query(resolvedQ, 3);
+          const hits = this.brain.query(resolvedQ, 5);
           usedHits = hits.filter(h => h.sim >= 0.06);
           if (hits[0]) activeSubject = hits[0].subject;
           if (this.llm.loaded) {
             const isStrictFormula = /\b(formula|equation|value|unit|constant|calculate|number|derive)\b/.test(qLow);
             const gen = await this.llm.generate(
               this.personaPrefix(),
-              usedHits.map(h => h.text),
+              usedHits.slice(0, 4).map(h => h.text),
               resolvedQ,
               {
-                thinkLoopsOverride: this.thinkLoopsForMode(),
+                thinkLoopsOverride: this.thinkLoopsForMode(resolvedQ),
                 temperature: isStrictFormula ? 0.18 : 0.56,
                 topP: isStrictFormula ? 0.85 : 0.92,
                 repetitionPenalty: 1.18,

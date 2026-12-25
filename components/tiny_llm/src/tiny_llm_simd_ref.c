@@ -209,10 +209,92 @@ void tiny_llm_unpack_tq158_row(const uint8_t* raw_row,
     }
 }
 
+static int8_t kTrit5Lut[256][5];
+static int    kTrit5LutReady = 0;
+
+static void ensure_trit5_lut(void) {
+    if (kTrit5LutReady) return;
+    for (int v = 0; v < 256; ++v) {
+        if (v < 243) {
+            int rem = v;
+            for (int k = 0; k < 5; ++k) {
+                kTrit5Lut[v][k] = (int8_t)((rem % 3) - 1);
+                rem /= 3;
+            }
+        } else {
+            for (int k = 0; k < 5; ++k) kTrit5Lut[v][k] = 0;
+        }
+    }
+    kTrit5LutReady = 1;
+}
+
+void tiny_llm_unpack_tq10_row(const uint8_t* raw_row,
+                              int8_t* w_s8_out,
+                              float* w_scales_out,
+                              int dim) {
+    /* Vana v4 5-trit/byte block: 2 B fp16 scale + 25 B (125 trits) + 1 B (3 trits) = 28 B / 128 weights. */
+    ensure_trit5_lut();
+    const int n_blocks128 = dim / (int)TLLM_TQ1_0_BLOCK_WEIGHTS;
+    const uint8_t* p = raw_row;
+    for (int b = 0; b < n_blocks128; ++b) {
+        const uint16_t s16 = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+        const float sc = tllm_f16_to_f32(s16);
+        w_scales_out[4 * b + 0] = sc;
+        w_scales_out[4 * b + 1] = sc;
+        w_scales_out[4 * b + 2] = sc;
+        w_scales_out[4 * b + 3] = sc;
+        p += 2;
+
+        int8_t* dst = w_s8_out + b * 128;
+        for (int j = 0; j < 25; ++j) {
+            const int8_t* lut = kTrit5Lut[p[j]];
+            dst[5 * j + 0] = lut[0];
+            dst[5 * j + 1] = lut[1];
+            dst[5 * j + 2] = lut[2];
+            dst[5 * j + 3] = lut[3];
+            dst[5 * j + 4] = lut[4];
+        }
+        {
+            const int8_t* lut = kTrit5Lut[p[25]];
+            dst[125] = lut[0];
+            dst[126] = lut[1];
+            dst[127] = lut[2];
+        }
+        p += 26;
+    }
+}
+
 void tiny_llm_dequant_row_f32(const uint8_t* raw_row,
                               uint32_t quant_type,
                               float* out_f32,
                               int dim) {
+    if (quant_type == TLLM_QUANT_TQ1_0) {
+        ensure_trit5_lut();
+        const int n_blocks128 = dim / (int)TLLM_TQ1_0_BLOCK_WEIGHTS;
+        const uint8_t* p = raw_row;
+        for (int b = 0; b < n_blocks128; ++b) {
+            const uint16_t s16 = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+            const float scale = tllm_f16_to_f32(s16);
+            p += 2;
+            float* dst = out_f32 + b * 128;
+            for (int j = 0; j < 25; ++j) {
+                const int8_t* lut = kTrit5Lut[p[j]];
+                dst[5 * j + 0] = (float)lut[0] * scale;
+                dst[5 * j + 1] = (float)lut[1] * scale;
+                dst[5 * j + 2] = (float)lut[2] * scale;
+                dst[5 * j + 3] = (float)lut[3] * scale;
+                dst[5 * j + 4] = (float)lut[4] * scale;
+            }
+            {
+                const int8_t* lut = kTrit5Lut[p[25]];
+                dst[125] = (float)lut[0] * scale;
+                dst[126] = (float)lut[1] * scale;
+                dst[127] = (float)lut[2] * scale;
+            }
+            p += 26;
+        }
+        return;
+    }
     const int n_blocks = dim / (int)TLLM_GROUP_SIZE;
     const uint8_t* p = raw_row;
     for (int b = 0; b < n_blocks; ++b) {

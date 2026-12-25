@@ -62,6 +62,8 @@ struct TinyLlmContext {
     bool          use_mflash_pool;
     bool          use_qk_norm;
     bool          has_think_loop;
+    bool          has_rrt_lora;
+    bool          has_mor_router;
     bool          enable_lever_spec;
     bool          enable_mflash_sparse_kv;
     bool          using_xip_preload;
@@ -74,6 +76,7 @@ struct TinyLlmContext {
     uint32_t      think_loops;
     uint32_t      think_start;
     uint32_t      think_end;
+    uint32_t      rrt_lora_rank;
     uint32_t      max_think_loops_alloc;
     uint32_t      active_think_loops;
     uint32_t      total_kv_layers;
@@ -117,6 +120,12 @@ struct TinyLlmContext {
     float*        k_norm;         /* Optional Gemma-3/Qwen3 QK-Norm [n_layers * head_dim] */
     float*        think_norm;     /* Optional Huginn latent-thinking norm [dim] */
     float*        think_entry_buf;/* Optional [max_batch * dim] saved entry state for loop injection */
+    float*        think_prev_buf; /* Optional [max_batch * dim] saved prev-loop state for MoR blend */
+    float*        rrt_A;          /* Optional Vana v4 RRT per-loop LoRA A [loops * span * rank * dim] */
+    float*        rrt_B;          /* Optional Vana v4 RRT per-loop LoRA B [loops * span * rank * dim] */
+    float*        rrt_h_tmp;      /* Scratch [rrt_lora_rank] */
+    float*        mor_w;          /* Optional Vana v4 MoR token-level recursion router [dim] */
+    float         mor_b;          /* Optional Vana v4 MoR bias */
 
     /* SSD-LLaMA Global LFU+LRU Contiguous Expert-Pack Cache in PSRAM */
     ExpertCacheSlot* expert_slots;
@@ -343,7 +352,9 @@ static bool matmul_stream_batch(TinyLlmContext* ctx,
             const uint32_t row = r0 + dr;
             const uint8_t* raw_row = raw_tile + (size_t)dr * row_bytes;
 
-            if (quant_type == TLLM_QUANT_TQ1_58) {
+            if (quant_type == TLLM_QUANT_TQ1_0) {
+                tiny_llm_unpack_tq10_row(raw_row, ctx->w_s8_sram, ctx->w_sc_sram, (int)in_dim);
+            } else if (quant_type == TLLM_QUANT_TQ1_58) {
                 tiny_llm_unpack_tq158_row(raw_row, ctx->w_s8_sram, ctx->w_sc_sram, (int)in_dim);
             } else if (quant_type == TLLM_QUANT_Q4_0 || quant_type == TLLM_QUANT_Q4_H) {
                 tiny_llm_unpack_q4_row(raw_row, ctx->w_s8_sram, ctx->w_sc_sram, (int)in_dim);
@@ -499,7 +510,9 @@ static void matmul_ptr_subset(TinyLlmContext* ctx,
 
     for (uint32_t row = 0; row < out_dim; ++row) {
         const uint8_t* raw_row = raw_mat + (size_t)row * row_bytes;
-        if (quant_type == TLLM_QUANT_TQ1_58) {
+        if (quant_type == TLLM_QUANT_TQ1_0) {
+            tiny_llm_unpack_tq10_row(raw_row, ctx->w_s8_sram, ctx->w_sc_sram, (int)in_dim);
+        } else if (quant_type == TLLM_QUANT_TQ1_58) {
             tiny_llm_unpack_tq158_row(raw_row, ctx->w_s8_sram, ctx->w_sc_sram, (int)in_dim);
         } else if (quant_type == TLLM_QUANT_Q4_0 || quant_type == TLLM_QUANT_Q4_H) {
             tiny_llm_unpack_q4_row(raw_row, ctx->w_s8_sram, ctx->w_sc_sram, (int)in_dim);
@@ -916,6 +929,55 @@ static bool forward_single_layer(TinyLlmContext* ctx,
     return true;
 }
 
+static void apply_rrt_lora_inplace(const TinyLlmContext* ctx,
+                                   uint32_t loop_r,
+                                   uint32_t layer_idx,
+                                   uint32_t batch_size) {
+    if (!ctx->has_rrt_lora || !ctx->rrt_A || !ctx->rrt_B || !ctx->rrt_h_tmp) return;
+    if (loop_r >= ctx->think_loops) return;
+    const uint32_t span = ctx->think_end - ctx->think_start;
+    if (layer_idx >= span) return;
+    const uint32_t rank = ctx->rrt_lora_rank;
+    const uint32_t dim  = ctx->hdr.dim;
+    const size_t base   = ((size_t)loop_r * span + layer_idx) * (size_t)rank * dim;
+    const float* A      = ctx->rrt_A + base;
+    const float* B      = ctx->rrt_B + base;
+
+    for (uint32_t t = 0U; t < batch_size; ++t) {
+        float* xv = ctx->x_buf + (size_t)t * dim;
+        for (uint32_t k = 0U; k < rank; ++k) {
+            const float* ak = A + (size_t)k * dim;
+            float acc = 0.0f;
+            for (uint32_t i = 0U; i < dim; ++i) acc += xv[i] * ak[i];
+            ctx->rrt_h_tmp[k] = acc;
+        }
+        for (uint32_t i = 0U; i < dim; ++i) {
+            float delta = 0.0f;
+            for (uint32_t k = 0U; k < rank; ++k) delta += ctx->rrt_h_tmp[k] * B[(size_t)k * dim + i];
+            xv[i] += delta;
+        }
+    }
+}
+
+static void copy_kv_slot(TinyLlmContext* ctx, uint32_t src_kv_l, uint32_t dst_kv_l, uint32_t pos) {
+    const size_t src_slot = (size_t)src_kv_l * ctx->hdr.max_seq_len + pos;
+    const size_t dst_slot = (size_t)dst_kv_l * ctx->hdr.max_seq_len + pos;
+    ctx->k_scales[dst_slot] = ctx->k_scales[src_slot];
+    ctx->v_scales[dst_slot] = ctx->v_scales[src_slot];
+    if (ctx->use_int4_kv) {
+        const size_t stride = (size_t)(ctx->kv_dim / 2U);
+        memcpy(ctx->k_cache_i4 + dst_slot * stride, ctx->k_cache_i4 + src_slot * stride, stride);
+        memcpy(ctx->v_cache_i4 + dst_slot * stride, ctx->v_cache_i4 + src_slot * stride, stride);
+    } else {
+        const size_t stride = (size_t)ctx->kv_dim;
+        memcpy(ctx->k_cache + dst_slot * stride, ctx->k_cache + src_slot * stride, stride);
+        memcpy(ctx->v_cache + dst_slot * stride, ctx->v_cache + src_slot * stride, stride);
+    }
+    if (ctx->k_block_dirty && ctx->kv_block_size > 0U) {
+        ctx->k_block_dirty[(size_t)dst_kv_l * ctx->max_kv_blocks + (pos / ctx->kv_block_size)] = 1U;
+    }
+}
+
 /* ---------- Unified Forward Pass (Layer-Range Reusable for LEVER & Latent Loops) ---------- */
 
 static bool forward_layers_range(TinyLlmContext* ctx,
@@ -957,7 +1019,34 @@ static bool forward_layers_range(TinyLlmContext* ctx,
             if (!forward_single_layer(ctx, l, l, batch_size, pos_start)) return false;
         }
         memcpy(ctx->think_entry_buf, ctx->x_buf, (size_t)batch_size * dim * sizeof(float));
+
+        /* Vana v4 MoR token-level recursion gate: compute per-token g in (0, 1) */
+        float mor_gates[64];
+        bool skip_extra_loops = false;
+        if (ctx->has_mor_router && ctx->mor_w && batch_size <= 64U) {
+            for (uint32_t t = 0U; t < batch_size; ++t) {
+                const float* xe = ctx->think_entry_buf + (size_t)t * dim;
+                float z = ctx->mor_b;
+                for (uint32_t i = 0U; i < dim; ++i) z += xe[i] * ctx->mor_w[i];
+                mor_gates[t] = 1.0f / (1.0f + tiny_llm_fast_expf(-z));
+            }
+            if (batch_size == 1U && mor_gates[0] < 0.35f) {
+                skip_extra_loops = true;
+            }
+        }
+
         for (uint32_t r = 0U; r < loops; ++r) {
+            if (r > 0U && skip_extra_loops) {
+                /* KV-safe zero-lag early skip: mirror r=0 KV slot into loop r's KV cache */
+                for (uint32_t l = ts; l < te; ++l) {
+                    const uint32_t kv_l = ctx->hdr.n_layers + (r - 1U) * span + (l - ts);
+                    copy_kv_slot(ctx, l, kv_l, pos_start);
+                }
+                continue;
+            }
+            if (r > 0U && ctx->has_mor_router && ctx->think_prev_buf) {
+                memcpy(ctx->think_prev_buf, ctx->x_buf, (size_t)batch_size * dim * sizeof(float));
+            }
             if (r > 0U) {
                 for (uint32_t t = 0U; t < batch_size; ++t) {
                     float* xr = ctx->x_buf + (size_t)t * dim;
@@ -972,6 +1061,18 @@ static bool forward_layers_range(TinyLlmContext* ctx,
             for (uint32_t l = ts; l < te; ++l) {
                 const uint32_t kv_l = (r == 0U) ? l : (ctx->hdr.n_layers + (r - 1U) * span + (l - ts));
                 if (!forward_single_layer(ctx, l, kv_l, batch_size, pos_start)) return false;
+                if (ctx->has_rrt_lora) {
+                    apply_rrt_lora_inplace(ctx, r, l - ts, batch_size);
+                }
+            }
+            if (r > 0U && ctx->has_mor_router && ctx->think_prev_buf && batch_size <= 64U) {
+                for (uint32_t t = 0U; t < batch_size; ++t) {
+                    const float g = mor_gates[t];
+                    const float om = 1.0f - g;
+                    float* xr = ctx->x_buf + (size_t)t * dim;
+                    const float* xp = ctx->think_prev_buf + (size_t)t * dim;
+                    for (uint32_t i = 0U; i < dim; ++i) xr[i] = g * xr[i] + om * xp[i];
+                }
             }
         }
         for (uint32_t l = te; l < ctx->hdr.n_layers; ++l) {
@@ -1190,6 +1291,11 @@ void tiny_llm_free(TinyLlmHandle* h) {
     free_aligned_mem(h->k_norm);
     free_aligned_mem(h->think_norm);
     free_aligned_mem(h->think_entry_buf);
+    free_aligned_mem(h->think_prev_buf);
+    free_aligned_mem(h->rrt_A);
+    free_aligned_mem(h->rrt_B);
+    free_aligned_mem(h->rrt_h_tmp);
+    free_aligned_mem(h->mor_w);
     free_aligned_mem(h->moe_acc);
     free_aligned_mem(h->moe_out_tmp);
     free_aligned_mem(h->moe_x_q8);
@@ -1280,7 +1386,8 @@ bool tiny_llm_init(TinyLlmHandle** out_handle, const TinyLlmConfig* user_cfg) {
         (ctx->hdr.quant_type != TLLM_QUANT_Q4_0 &&
          ctx->hdr.quant_type != TLLM_QUANT_Q8_0 &&
          ctx->hdr.quant_type != TLLM_QUANT_TQ1_58 &&
-         ctx->hdr.quant_type != TLLM_QUANT_Q4_H) ||
+         ctx->hdr.quant_type != TLLM_QUANT_Q4_H &&
+         ctx->hdr.quant_type != TLLM_QUANT_TQ1_0) ||
         ctx->hdr.group_size != TLLM_GROUP_SIZE ||
         ctx->hdr.dim == 0 || (ctx->hdr.dim % TLLM_GROUP_SIZE) != 0 ||
         ctx->hdr.hidden_dim == 0 || (ctx->hdr.hidden_dim % TLLM_GROUP_SIZE) != 0 ||
@@ -1352,9 +1459,14 @@ bool tiny_llm_init(TinyLlmHandle** out_handle, const TinyLlmConfig* user_cfg) {
         ctx->think_start      = tllm_think_start(ctx->moe_hdr.think_config);
         ctx->think_end        = tllm_think_end(ctx->moe_hdr.think_config);
         ctx->logit_softcap    = tllm_logit_softcap(ctx->moe_hdr.think_config);
+        ctx->rrt_lora_rank    = tllm_rrt_lora_rank(ctx->moe_hdr.think_config);
         ctx->has_think_loop   = ((ctx->hdr.flags & TLLM_FLAG_THINK_LOOP) != 0U) &&
                                 ctx->think_loops > 1U && ctx->think_start < ctx->think_end &&
                                 ctx->think_end <= n_layers;
+        ctx->has_rrt_lora     = ((ctx->hdr.flags & TLLM_FLAG_RRT_LORA) != 0U) &&
+                                ctx->has_think_loop && ctx->rrt_lora_rank > 0U;
+        ctx->has_mor_router   = ((ctx->hdr.flags & TLLM_FLAG_MOR_ROUTER) != 0U) &&
+                                ctx->has_think_loop;
         ctx->active_think_loops = ctx->has_think_loop ? ctx->think_loops : 1U;
         ctx->max_think_loops_alloc = ctx->has_think_loop ? ((ctx->think_loops > 3U) ? ctx->think_loops : 3U) : 1U;
         ctx->total_kv_layers  = n_layers + (ctx->has_think_loop
@@ -1479,6 +1591,32 @@ bool tiny_llm_init(TinyLlmHandle** out_handle, const TinyLlmConfig* user_cfg) {
         cursor += (size_t)dim * sizeof(float);
     }
 
+    if (ctx->is_v3 && ctx->has_rrt_lora) {
+        const size_t span = (size_t)(ctx->think_end - ctx->think_start);
+        const size_t rrt_floats = (size_t)ctx->think_loops * span * (size_t)ctx->rrt_lora_rank * dim;
+        ctx->rrt_A     = (float*)alloc_aligned_psram(rrt_floats * sizeof(float), &ctx->psram_bytes);
+        ctx->rrt_B     = (float*)alloc_aligned_psram(rrt_floats * sizeof(float), &ctx->psram_bytes);
+        ctx->rrt_h_tmp = (float*)alloc_aligned_psram((size_t)ctx->rrt_lora_rank * sizeof(float), &ctx->psram_bytes);
+        if (!ctx->rrt_A || !ctx->rrt_B || !ctx->rrt_h_tmp ||
+            !read_model_bytes(ctx, cursor, ctx->rrt_A, rrt_floats * sizeof(float)) ||
+            !read_model_bytes(ctx, cursor + rrt_floats * sizeof(float), ctx->rrt_B, rrt_floats * sizeof(float))) {
+            tiny_llm_free(ctx);
+            return false;
+        }
+        cursor += 2U * rrt_floats * sizeof(float);
+    }
+
+    if (ctx->is_v3 && ctx->has_mor_router) {
+        ctx->mor_w = (float*)alloc_aligned_psram((size_t)dim * sizeof(float), &ctx->psram_bytes);
+        if (!ctx->mor_w ||
+            !read_model_bytes(ctx, cursor, ctx->mor_w, (size_t)dim * sizeof(float)) ||
+            !read_model_bytes(ctx, cursor + (size_t)dim * sizeof(float), &ctx->mor_b, sizeof(float))) {
+            tiny_llm_free(ctx);
+            return false;
+        }
+        cursor += ((size_t)dim + 1U) * sizeof(float);
+    }
+
     const size_t row_d = tllm_quant_row_bytes(dim, qt);
     const size_t row_h = tllm_quant_row_bytes(hidden_dim, qt);
 
@@ -1559,8 +1697,8 @@ bool tiny_llm_init(TinyLlmHandle** out_handle, const TinyLlmConfig* user_cfg) {
     }
 #endif
 
-    /* Full PSRAM-resident preload for compact TQ1_58 / 6M / 16m_dense_bitnet models (<= 5.25 MiB) */
-    if ((cfg.preload_to_psram || qt == TLLM_QUANT_TQ1_58) &&
+    /* Full PSRAM-resident preload for compact TQ1_58 / TQ1_0 / 6M / 16m_dense_bitnet models (<= 5.25 MiB) */
+    if ((cfg.preload_to_psram || qt == TLLM_QUANT_TQ1_58 || qt == TLLM_QUANT_TQ1_0) &&
         ctx->model_size_bytes <= 5376U * 1024U) {
         uint8_t* blob = (uint8_t*)alloc_aligned_psram(ctx->model_size_bytes, &ctx->psram_bytes);
         if (blob && read_model_bytes(ctx, 0, blob, ctx->model_size_bytes)) {
@@ -1658,6 +1796,13 @@ bool tiny_llm_init(TinyLlmHandle** out_handle, const TinyLlmConfig* user_cfg) {
         if (!ctx->think_entry_buf) {
             tiny_llm_free(ctx);
             return false;
+        }
+        if (ctx->has_mor_router) {
+            ctx->think_prev_buf = (float*)alloc_aligned_psram((size_t)ctx->max_batch * dim * sizeof(float), &ctx->psram_bytes);
+            if (!ctx->think_prev_buf) {
+                tiny_llm_free(ctx);
+                return false;
+            }
         }
     }
 

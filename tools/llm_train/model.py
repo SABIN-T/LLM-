@@ -53,6 +53,9 @@ class TinyLlamaConfig:
     think_start: int = 0
     think_end: int = 0
     logit_softcap: float = 0.0  # >0 -> cap * tanh(logits / cap)
+    # Vana v4 frontier upgrades: RRT (arXiv:2410.20672) per-loop LoRA + MoR (arXiv:2507.10524) token router
+    rrt_lora_rank: int = 0      # 0 = disabled; 8 = rank-8 depth-wise per-loop LoRA (~0.2 MB)
+    use_mor_router: bool = False  # True = lightweight per-token recursion gate (skips easy tokens -> zero lag)
 
     @property
     def head_dim(self) -> int:
@@ -119,6 +122,15 @@ PRESETS: Dict[str, TinyLlamaConfig] = {
         early_exit_layer=3, use_subln=True, use_mflash_pool=True, kv_block_size=16, kv_top_blocks=8,
         use_qk_norm=True, think_loops=3, think_start=2, think_end=5, logit_softcap=30.0,
         quant_mode="bitnet_158"
+    ),
+    # Vana v4 Frontier ESP32-S3 N16R8 Max-Boundary Preset (5-trit TQ1_0 + RRT depth-wise LoRA + MoR router!)
+    # ~42.9M unique params (11.04M active), 12 specialized effective layers, ~9.43 MB Flash (<= 10.375 MB cap!)
+    "43m_vana_v4": TinyLlamaConfig(
+        dim=384, hidden_dim=1024, n_layers=6, n_heads=6, n_kv_heads=2, vocab_size=4096, max_seq_len=512,
+        n_experts=11, n_experts_active=2, expert_hidden_dim=512,
+        early_exit_layer=3, use_subln=True, use_mflash_pool=True, kv_block_size=16, kv_top_blocks=8,
+        use_qk_norm=True, think_loops=3, think_start=2, think_end=5, logit_softcap=30.0,
+        rrt_lora_rank=8, use_mor_router=True, quant_mode="bitnet_158"
     ),
     # Colab A100-only deep dense teacher (~40.1M FP/BF16, 0 B extra on ESP32-S3!)
     # Matches dim=384 / n_heads=6 / n_kv_heads=2 / ctx=512 of 26m/32m_think_moe_bitnet for 1-to-1 BitDistill
@@ -419,6 +431,22 @@ class TinyLlama(nn.Module):
             cfg.think_loops > 1 and 0 <= cfg.think_start < cfg.think_end <= cfg.n_layers
         )
         self.think_norm = RMSNorm(cfg.dim, cfg.rms_norm_eps) if self.has_think_loop else None
+        self.rrt_lora_rank = int(cfg.rrt_lora_rank) if (self.has_think_loop and cfg.rrt_lora_rank > 0) else 0
+        if self.rrt_lora_rank > 0:
+            span = cfg.think_end - cfg.think_start
+            self.rrt_A = nn.Parameter(torch.empty(cfg.think_loops, span, self.rrt_lora_rank, cfg.dim))
+            self.rrt_B = nn.Parameter(torch.zeros(cfg.think_loops, span, self.rrt_lora_rank, cfg.dim))
+            nn.init.normal_(self.rrt_A, mean=0.0, std=0.02)
+        else:
+            self.rrt_A = None
+            self.rrt_B = None
+        self.use_mor_router = bool(cfg.use_mor_router and self.has_think_loop)
+        if self.use_mor_router:
+            self.mor_router = nn.Linear(cfg.dim, 1, bias=True)
+            nn.init.zeros_(self.mor_router.weight)
+            nn.init.constant_(self.mor_router.bias, 0.4)  # starts gently active (~0.60 gate)
+        else:
+            self.mor_router = None
         self.lm_head = nn.Linear(cfg.dim, cfg.vocab_size, bias=False)
         if cfg.tied_embeddings:
             self.lm_head.weight = self.tok_embeddings.weight
@@ -430,6 +458,13 @@ class TinyLlama(nn.Module):
         self.last_early_exit_loss = 0.0
 
         self.apply(self._init_weights)
+        # Re-apply zero-init on RRT B and gentle positive bias on MoR router after self.apply()
+        if self.rrt_A is not None and self.rrt_B is not None:
+            nn.init.normal_(self.rrt_A, mean=0.0, std=0.02)
+            nn.init.zeros_(self.rrt_B)
+        if self.mor_router is not None:
+            nn.init.zeros_(self.mor_router.weight)
+            nn.init.constant_(self.mor_router.bias, 0.4)
         # Scale residual output projections by 1/sqrt(2*n_layers) for stable training
         resid_std = 0.02 / math.sqrt(2 * cfg.n_layers)
         for layer in self.layers:
@@ -516,20 +551,32 @@ class TinyLlama(nn.Module):
                 if self.rms_early_exit is not None and (i + 1) == self.cfg.early_exit_layer:
                     ee_logits = self._apply_softcap(self.lm_head(self.rms_early_exit(x)))
 
-            # Huginn-style recurrent latent-thinking core with input injection
+            # Huginn-style recurrent latent-thinking core with input injection + RRT LoRA + MoR gate
             x_entry = x
+            mor_gate = torch.sigmoid(self.mor_router(x_entry)) if self.use_mor_router else None
+            mor_reg = torch.zeros((), device=x.device, dtype=torch.float32)
+            if mor_gate is not None:
+                mor_reg = (mor_gate.float().mean() - 0.55).pow(2)
             for r in range(active_loops):
+                x_prev = x
                 if r > 0:
                     x = 0.5 * (x_entry + self.think_norm(x))
                 for i in range(ts, te):
                     cap = return_attn_relations and (r == active_loops - 1) and (i == target_layer)
                     x, rels, aux = self.layers[i](x, rope_cos, rope_sin, capture_relations=cap)
+                    if self.rrt_A is not None and self.rrt_B is not None and r < self.rrt_A.size(0):
+                        li = i - ts
+                        h_rrt = F.linear(x, self.rrt_A[r, li])  # [B, T, rank]
+                        x = x + torch.matmul(h_rrt, self.rrt_B[r, li])
                     moe_aux = moe_aux + aux.float()
                     total_passes += 1
                     if cap:
                         captured_rels = rels
                     if r == 0 and self.rms_early_exit is not None and (i + 1) == self.cfg.early_exit_layer:
                         ee_logits = self._apply_softcap(self.lm_head(self.rms_early_exit(x)))
+                if r > 0 and mor_gate is not None:
+                    g = mor_gate.to(x.dtype)
+                    x = g * x + (1.0 - g) * x_prev
 
             for i in range(te, len(self.layers)):
                 cap = return_attn_relations and (i == target_layer)
@@ -560,6 +607,8 @@ class TinyLlama(nn.Module):
             loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), targets.reshape(-1), ignore_index=-100)
             if self.cfg.n_experts > 1:
                 loss = loss + 0.01 * (moe_aux / float(max(1, total_passes)))
+            if use_loop and self.use_mor_router:
+                loss = loss + 0.002 * mor_reg
             if ee_logits is not None:
                 # LEVER self-speculative exit head loss: CE + KL toward detached final logits
                 ee_ce = F.cross_entropy(ee_logits.reshape(-1, ee_logits.size(-1)), targets.reshape(-1), ignore_index=-100)
