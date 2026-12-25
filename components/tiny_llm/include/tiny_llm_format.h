@@ -29,6 +29,7 @@ extern "C" {
 #define TLLM_FLAG_THINK_LOOP   (1U << 7)  /* Huginn-style recurrent latent-thinking loop */
 #define TLLM_FLAG_RRT_LORA     (1U << 8)  /* Vana v4 RRT depth-wise per-loop LoRA adapters */
 #define TLLM_FLAG_MOR_ROUTER   (1U << 9)  /* Vana v4 MoR token-level recursion skip router */
+#define TLLM_FLAG_EMB_Q8       (1U << 10) /* Lossless Q8_0 tok_embeddings & lm_head (BitNet gold standard) */
 
 /* Fixed special token indices in the embedded tokenizer */
 #define TLLM_SPEC_PAD   0

@@ -123,11 +123,11 @@ PRESETS: Dict[str, TinyLlamaConfig] = {
         use_qk_norm=True, think_loops=3, think_start=2, think_end=5, logit_softcap=30.0,
         quant_mode="bitnet_158"
     ),
-    # Vana v4 Frontier ESP32-S3 N16R8 Max-Boundary Preset (5-trit TQ1_0 + RRT depth-wise LoRA + MoR router!)
-    # ~42.9M unique params (11.04M active), 12 specialized effective layers, ~9.43 MB Flash (<= 10.375 MB cap!)
+    # Vana v4 Frontier ESP32-S3 N16R8 Max-Boundary Preset (Lossless Q8_0 Emb + 5-trit TQ1_0 + RRT LoRA + MoR!)
+    # 39.3M unique params (11.04M active), 12 specialized effective layers, ~10.0 MB Flash (<= 10.375 MB cap!)
     "43m_vana_v4": TinyLlamaConfig(
         dim=384, hidden_dim=1024, n_layers=6, n_heads=6, n_kv_heads=2, vocab_size=4096, max_seq_len=512,
-        n_experts=11, n_experts_active=2, expert_hidden_dim=512,
+        n_experts=10, n_experts_active=2, expert_hidden_dim=512,
         early_exit_layer=3, use_subln=True, use_mflash_pool=True, kv_block_size=16, kv_top_blocks=8,
         use_qk_norm=True, think_loops=3, think_start=2, think_end=5, logit_softcap=30.0,
         rrt_lora_rank=8, use_mor_router=True, quant_mode="bitnet_158"
@@ -166,9 +166,15 @@ def apply_nougat_anti_rep_perturbation(
 
 
 def ste_ternary_weight(w: torch.Tensor) -> torch.Tensor:
-    """BitNet b1.58 / BitDistill Eq. (1)-(2): absmean ternary {-1, 0, +1} with STE."""
-    scale = w.abs().mean().clamp(min=1e-6)
-    w_q = (w / scale).round().clamp(-1.0, 1.0) * scale
+    """BitNet b1.58 / TQ1_0 exact group-128 absmean ternary {-1, 0, +1} with STE (zero train/export gap)."""
+    orig_shape = w.shape
+    if w.shape[-1] % 128 == 0:
+        w128 = w.reshape(-1, 128)
+        scale = w128.abs().mean(dim=-1, keepdim=True).clamp(min=1e-6)
+        w_q = ((w128 / scale).round().clamp(-1.0, 1.0) * scale).reshape(orig_shape)
+    else:
+        scale = w.abs().mean().clamp(min=1e-6)
+        w_q = (w / scale).round().clamp(-1.0, 1.0) * scale
     return w + (w_q - w).detach()
 
 

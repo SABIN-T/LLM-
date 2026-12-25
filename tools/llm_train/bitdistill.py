@@ -29,10 +29,22 @@ from torch.utils.data import DataLoader, Dataset
 from model import PRESETS, TinyLlama, TinyLlamaConfig, apply_nougat_anti_rep_perturbation
 
 
-def kl_logits_loss(student_logits: torch.Tensor, teacher_logits: torch.Tensor, temp: float = 2.0) -> torch.Tensor:
-    """BitDistill Eq. (8)-(9): temperature-scaled KL divergence over vocab logits (FP32-safe under AMP)."""
-    p_t = F.softmax(teacher_logits.float() / temp, dim=-1)
-    log_p_s = F.log_softmax(student_logits.float() / temp, dim=-1)
+def kl_logits_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    temp: float = 2.0,
+    targets: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """BitDistill Eq. (8)-(9): temperature-scaled KL divergence over valid answer tokens (FP32-safe under AMP)."""
+    s_flat = student_logits.reshape(-1, student_logits.size(-1))
+    t_flat = teacher_logits.reshape(-1, teacher_logits.size(-1))
+    if targets is not None:
+        mask = targets.reshape(-1) != -100
+        if bool(mask.any()):
+            s_flat = s_flat[mask]
+            t_flat = t_flat[mask]
+    p_t = F.softmax(t_flat.float() / temp, dim=-1)
+    log_p_s = F.log_softmax(s_flat.float() / temp, dim=-1)
     return F.kl_div(log_p_s, p_t, reduction="batchmean") * (temp * temp)
 
 
@@ -141,7 +153,7 @@ def bitdistill_step(
         s_inp, targets=targets, return_attn_relations=True, rel_layer_idx=rel_layer_idx
     )
 
-    l_kd = kl_logits_loss(s_logits.reshape(-1, s_logits.size(-1)), t_logits.reshape(-1, t_logits.size(-1)), temp)
+    l_kd = kl_logits_loss(s_logits, t_logits, temp, targets=targets)
     l_ad = attention_relation_loss(s_rels, t_rels)
     if s_ce is None:
         loss = alpha_kd * l_kd + alpha_ad * l_ad
@@ -237,7 +249,15 @@ def main() -> None:
 
     opt = torch.optim.AdamW(student.parameters(), lr=args.lr, weight_decay=0.02, betas=(0.9, 0.95))
     total_steps = max(1, args.epochs * len(loader))
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=total_steps, eta_min=args.lr * 0.1)
+    warmup_steps = max(1, int(0.05 * total_steps))
+
+    def _lr_lambda(step: int) -> float:
+        if step < warmup_steps:
+            return float(step + 1) / float(warmup_steps)
+        prog = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+        return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * prog))
+
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, _lr_lambda)
 
     use_amp = device.type == "cuda"
     amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16

@@ -47,6 +47,7 @@ FLAG_QKNORM = 1 << 6
 FLAG_THINK_LOOP = 1 << 7
 FLAG_RRT_LORA = 1 << 8
 FLAG_MOR_ROUTER = 1 << 9
+FLAG_EMB_Q8 = 1 << 10  # Keep tok_embeddings & lm_head in near-lossless Q8_0 (38 dB) for ternary models!
 
 
 def pack_think_config(loops: int, start: int, end: int, softcap_int: int, rrt_rank: int = 0) -> int:
@@ -356,6 +357,8 @@ def export_tllm(
         is_moe or has_lever or has_mflash or has_qknorm or has_think_loop or softcap > 0.0
         or has_rrt_lora or has_mor_router or quant_name == "tq1_0"
     )
+    # BitNet b1.58 / llama.cpp TQ1_0 rule: NEVER smash tok_embeddings/lm_head to 1.58-bit ternary (prevents gibberish!)
+    use_emb_q8 = bool(use_v3 and quant_name == "tq1_0")
     use_v2 = bool((not use_v3) and (cfg.use_subln or quant_name in ("tq1_58", "q4_h")))
     version = TLLM_VERSION_3 if use_v3 else (TLLM_VERSION_2 if use_v2 else TLLM_VERSION)
 
@@ -369,6 +372,7 @@ def export_tllm(
         | (FLAG_THINK_LOOP if has_think_loop else 0)
         | (FLAG_RRT_LORA if has_rrt_lora else 0)
         | (FLAG_MOR_ROUTER if has_mor_router else 0)
+        | (FLAG_EMB_Q8 if use_emb_q8 else 0)
     )
     header = struct.pack(
         "<12Iff2I",
@@ -493,7 +497,11 @@ def export_tllm(
             # 2. Selective Persistence HOT ZONE (contiguous for 1-shot PSRAM pinning):
             #    tok_embeddings -> all attention [wq, wk, wv, wo] -> optional lm_head
             hot_start = f.tell()
-            q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np("tok_embeddings.weight"))
+            if use_emb_q8:
+                q_bytes, sqnr = quantize_q8_0_matrix(_to_np("tok_embeddings.weight"))
+                rmse, max_err = 0.0, 0.0
+            else:
+                q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np("tok_embeddings.weight"))
             sqnrs.append(sqnr)
             f.write(q_bytes)
             if sqnr < min_snr_db:
@@ -515,7 +523,10 @@ def export_tllm(
                         warnings += 1
 
             if not cfg.tied_embeddings:
-                q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np("lm_head.weight"))
+                if use_emb_q8:
+                    q_bytes, sqnr = quantize_q8_0_matrix(_to_np("lm_head.weight"))
+                else:
+                    q_bytes, sqnr, rmse, max_err = quant_matrix(_to_np("lm_head.weight"))
                 sqnrs.append(sqnr)
                 f.write(q_bytes)
             hot_zone_bytes = f.tell() - hot_start

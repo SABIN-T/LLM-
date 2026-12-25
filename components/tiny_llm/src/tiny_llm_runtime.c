@@ -64,6 +64,8 @@ struct TinyLlmContext {
     bool          has_think_loop;
     bool          has_rrt_lora;
     bool          has_mor_router;
+    bool          has_emb_q8;
+    uint32_t      emb_quant_type;
     bool          enable_lever_spec;
     bool          enable_mflash_sparse_kv;
     bool          using_xip_preload;
@@ -312,15 +314,15 @@ static inline void maybe_preload_flash_tile(const TinyLlmContext* ctx, size_t ne
 
 /* ---------- Batched Flash-Streamed Matrix Multiplication ---------- */
 
-static bool matmul_stream_batch(TinyLlmContext* ctx,
-                                size_t mat_offset,
-                                uint32_t out_dim,
-                                uint32_t in_dim,
-                                uint32_t batch_size,
-                                const int8_t* x_q8,
-                                const float* x_scales,
-                                float* y_out) {
-    const uint32_t quant_type = ctx->hdr.quant_type;
+static bool matmul_stream_batch_qt(TinyLlmContext* ctx,
+                                   size_t mat_offset,
+                                   uint32_t out_dim,
+                                   uint32_t in_dim,
+                                   uint32_t batch_size,
+                                   uint32_t quant_type,
+                                   const int8_t* x_q8,
+                                   const float* x_scales,
+                                   float* y_out) {
     const size_t row_bytes    = tllm_quant_row_bytes(in_dim, quant_type);
     const int n_blocks32      = (int)(in_dim / TLLM_GROUP_SIZE);
     const uint32_t tile_rows  = ctx->tile_rows;
@@ -371,6 +373,18 @@ static bool matmul_stream_batch(TinyLlmContext* ctx,
         }
     }
     return true;
+}
+
+static bool matmul_stream_batch(TinyLlmContext* ctx,
+                                size_t mat_offset,
+                                uint32_t out_dim,
+                                uint32_t in_dim,
+                                uint32_t batch_size,
+                                const int8_t* x_q8,
+                                const float* x_scales,
+                                float* y_out) {
+    return matmul_stream_batch_qt(ctx, mat_offset, out_dim, in_dim, batch_size,
+                                  ctx->hdr.quant_type, x_q8, x_scales, y_out);
 }
 
 /* Quantize activation row (applying orthonormal FWHT-32 first for Cactus Quants Q4_H). */
@@ -987,7 +1001,8 @@ static bool forward_layers_range(TinyLlmContext* ctx,
                                  uint32_t layer_start,
                                  uint32_t layer_end) {
     const uint32_t dim         = ctx->hdr.dim;
-    const size_t emb_row_bytes = tllm_quant_row_bytes(dim, ctx->hdr.quant_type);
+    const uint32_t emb_qt      = ctx->emb_quant_type;
+    const size_t emb_row_bytes = tllm_quant_row_bytes(dim, emb_qt);
 
     if (batch_size == 0 || batch_size > ctx->max_batch ||
         pos_start + batch_size > ctx->hdr.max_seq_len) {
@@ -1002,7 +1017,7 @@ static bool forward_layers_range(TinyLlmContext* ctx,
             if (!read_model_bytes(ctx, row_off, ctx->tile_buf, emb_row_bytes)) {
                 return false;
             }
-            tiny_llm_dequant_row_f32(ctx->tile_buf, ctx->hdr.quant_type,
+            tiny_llm_dequant_row_f32(ctx->tile_buf, emb_qt,
                                      ctx->x_buf + (size_t)t * dim, (int)dim);
         }
     }
@@ -1096,9 +1111,13 @@ static bool project_lm_head(TinyLlmContext* ctx, const float* h_vec, const float
         src = ctx->zo_x_tmp;
     }
     tiny_llm_rmsnorm(ctx->x_norm, src, norm_w, (int)dim, ctx->hdr.rms_eps);
-    quantize_act_row(ctx, ctx->x_norm, ctx->x_q8, ctx->x_scales, (int)dim);
-    if (!matmul_stream_batch(ctx, ctx->lm_head_off, ctx->hdr.vocab_size, dim, 1,
-                             ctx->x_q8, ctx->x_scales, ctx->logits)) {
+    if (ctx->emb_quant_type == TLLM_QUANT_Q8_0) {
+        tiny_llm_quantize_row_q8(ctx->x_norm, ctx->x_q8, ctx->x_scales, (int)dim);
+    } else {
+        quantize_act_row(ctx, ctx->x_norm, ctx->x_q8, ctx->x_scales, (int)dim);
+    }
+    if (!matmul_stream_batch_qt(ctx, ctx->lm_head_off, ctx->hdr.vocab_size, dim, 1,
+                                ctx->emb_quant_type, ctx->x_q8, ctx->x_scales, ctx->logits)) {
         return false;
     }
     if (ctx->logit_softcap > 0.0f) {
@@ -1399,6 +1418,8 @@ bool tiny_llm_init(TinyLlmHandle** out_handle, const TinyLlmConfig* user_cfg) {
     }
 
     ctx->is_v3                   = (ctx->hdr.version == TLLM_VERSION_3);
+    ctx->has_emb_q8              = ctx->is_v3 && ((ctx->hdr.flags & TLLM_FLAG_EMB_Q8) != 0U);
+    ctx->emb_quant_type          = ctx->has_emb_q8 ? TLLM_QUANT_Q8_0 : ctx->hdr.quant_type;
     ctx->use_subln               = (ctx->hdr.flags & TLLM_FLAG_SUBLN) != 0U;
     ctx->use_int4_kv             = cfg.use_int4_kv || ((ctx->hdr.flags & TLLM_FLAG_INT4_KV) != 0U);
     ctx->enable_lever_spec       = cfg.enable_lever_spec;
@@ -1618,13 +1639,14 @@ bool tiny_llm_init(TinyLlmHandle** out_handle, const TinyLlmConfig* user_cfg) {
     }
 
     const size_t row_d = tllm_quant_row_bytes(dim, qt);
+    const size_t row_d_emb = tllm_quant_row_bytes(dim, ctx->emb_quant_type);
     const size_t row_h = tllm_quant_row_bytes(hidden_dim, qt);
 
     if (ctx->is_v3) {
         /* Hot Zone: tok_embeddings -> all attention projections -> optional lm_head */
         ctx->hot_zone_start_off = cursor;
         ctx->tok_emb_off = cursor;
-        cursor += (size_t)ctx->hdr.vocab_size * row_d;
+        cursor += (size_t)ctx->hdr.vocab_size * row_d_emb;
         for (uint32_t l = 0; l < n_layers; ++l) {
             ctx->layers[l].wq_off = cursor; cursor += (size_t)dim * row_d;
             ctx->layers[l].wk_off = cursor; cursor += (size_t)ctx->kv_dim * row_d;
@@ -1635,7 +1657,7 @@ bool tiny_llm_init(TinyLlmHandle** out_handle, const TinyLlmConfig* user_cfg) {
             ctx->lm_head_off = ctx->tok_emb_off;
         } else {
             ctx->lm_head_off = cursor;
-            cursor += (size_t)ctx->hdr.vocab_size * row_d;
+            cursor += (size_t)ctx->hdr.vocab_size * row_d_emb;
         }
         ctx->hot_zone_end_off = cursor;
 
@@ -1761,7 +1783,8 @@ bool tiny_llm_init(TinyLlmHandle** out_handle, const TinyLlmConfig* user_cfg) {
                                      : hidden_dim;
     const uint32_t max_in = (ffn_h_alloc > dim) ? ffn_h_alloc : dim;
     const size_t row_f    = tllm_quant_row_bytes(ffn_h_alloc, qt);
-    const size_t max_row_bytes = (row_f > row_d) ? row_f : row_d;
+    size_t max_row_bytes  = (row_f > row_d) ? row_f : row_d;
+    if (row_d_emb > max_row_bytes) max_row_bytes = row_d_emb;
     const size_t kv_slots = (size_t)ctx->total_kv_layers * ctx->hdr.max_seq_len;
     const size_t rope_elems = (size_t)ctx->hdr.max_seq_len * (ctx->head_dim / 2U);
 

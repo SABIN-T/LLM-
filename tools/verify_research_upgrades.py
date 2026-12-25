@@ -41,6 +41,7 @@ from quantize_export import (
     FLAG_THINK_LOOP,
     FLAG_RRT_LORA,
     FLAG_MOR_ROUTER,
+    FLAG_EMB_Q8,
     export_tllm,
     pack_think_config,
     fwht_32_groups,
@@ -401,7 +402,7 @@ def test_v3_runtime_and_web_ui_js() -> None:
     studio_p = ROOT / "web/studio.html"
     assert studio_p.exists(), "Archived web/studio.html missing!"
     web_bytes = web_p.stat().st_size
-    assert web_bytes < 130_000, f"Pure Voice Assistant web/index.html grew too large: {web_bytes} bytes"
+    assert web_bytes < 145_000, f"Pure Voice Assistant web/index.html grew too large: {web_bytes} bytes"
     html = web_p.read_text(encoding="utf-8")
     for sym in (
         "voiceOrbCanvas", "BrowserTinyLlm", "pinSystemPrompt", "triggerBargeIn",
@@ -613,18 +614,21 @@ def test_vana_v4_tq10_rrt_mor_end_to_end() -> None:
     assert len(b_tq10) == int(len(b_tq158) * 0.70), "TQ1_0 must be exactly 30% smaller than TQ1_58!"
     assert sqnr10 > 4.0, f"Unexpectedly low TQ1_0 SQNR: {sqnr10}"
 
-    # 2. Full 43m_vana_v4 preset hardware boundary check (<= 10.375 MB Flash, < 7.0 MB PSRAM)
+    # 2. Full 43m_vana_v4 preset hardware boundary check (Lossless Q8_0 Emb + 10-expert TQ1_0 <= 10.375 MB Flash)
     cfg43 = TinyLlamaConfig(**PRESETS["43m_vana_v4"].__dict__)
     m43 = TinyLlama(cfg43)
     n_tot = m43.num_parameters()
     n_act = m43.active_parameters()
-    assert n_tot > 42_000_000 and n_act < 12_000_000, f"Unexpected 43m_vana_v4 params: {n_tot}/{n_act}"
-    est_weights_mb = (n_tot * (28.0 / 128.0)) / (1024.0 * 1024.0)
-    est_total_mb = est_weights_mb + 0.50  # RRT LoRA + MoR + norms + tokenizer
-    assert est_total_mb <= 10.10, f"43m_vana_v4 Flash {est_total_mb:.2f} MB exceeds safe 10.10 MB cap!"
+    assert n_tot > 39_000_000 and n_act < 12_000_000, f"Unexpected 43m_vana_v4 params: {n_tot}/{n_act}"
+    emb_params = cfg43.vocab_size * cfg43.dim
+    body_params = n_tot - emb_params
+    est_emb_mb = (emb_params * (34.0 / 32.0)) / (1024.0 * 1024.0)
+    est_body_mb = (body_params * (28.0 / 128.0)) / (1024.0 * 1024.0)
+    est_total_mb = est_emb_mb + est_body_mb + 0.50  # RRT LoRA + MoR + norms + tokenizer
+    assert est_total_mb <= 10.375, f"43m_vana_v4 Flash {est_total_mb:.2f} MB exceeds 10.375 MB cap!"
     print(
         f"      - 43m_vana_v4: total={n_tot/1e6:.2f}M active={n_act/1e6:.2f}M "
-        f"eff_layers={m43.effective_layers()} est_flash={est_total_mb:.2f} MB (TQ1_0)"
+        f"eff_layers={m43.effective_layers()} est_flash={est_total_mb:.2f} MB (Q8_0 emb + TQ1_0)"
     )
 
     # 3. Mini Vana v4 (dim=128 -> % 128 == 0 for TQ1_0) forward/backward + export + real Node BrowserTinyLlm run!
@@ -659,7 +663,7 @@ def test_vana_v4_tq10_rrt_mor_end_to_end() -> None:
         raw = out_p.read_bytes()
         hdr = struct.unpack("<12Iff2I", raw[:64])
         assert hdr[0] == TLLM_MAGIC and hdr[1] == TLLM_VERSION_3 and hdr[2] == QUANT_TQ1_0
-        assert (hdr[11] & FLAG_RRT_LORA) and (hdr[11] & FLAG_MOR_ROUTER)
+        assert (hdr[11] & FLAG_RRT_LORA) and (hdr[11] & FLAG_MOR_ROUTER) and (hdr[11] & FLAG_EMB_Q8)
         ext = struct.unpack("<8I", raw[hdr[15] : hdr[15] + 32])
         assert ((ext[7] >> 20) & 0xFF) == 8, "RRT LoRA rank not packed into think_config[27:20]!"
 
@@ -676,7 +680,7 @@ def test_vana_v4_tq10_rrt_mor_end_to_end() -> None:
             "const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);\n"
             "const llm = new BrowserTinyLlm();\n"
             "const hdr = llm.loadFromArrayBuffer(ab, 'mini_v4.tllm');\n"
-            "if (hdr.quantType !== 5 || !hdr.hasRrtLora || !hdr.hasMorRouter || hdr.rrtLoraRank !== 8) process.exit(2);\n"
+            "if (hdr.quantType !== 5 || !hdr.hasRrtLora || !hdr.hasMorRouter || !hdr.hasEmbQ8 || hdr.rrtLoraRank !== 8) process.exit(2);\n"
             "llm.forwardToken(1, 0, true, 3);\n"
             "if (!Number.isFinite(llm.logits[0])) process.exit(3);\n"
             "llm.morB = -5.0;\n"

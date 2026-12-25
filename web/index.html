@@ -95,8 +95,8 @@
 
     .orb-hit {
       position: relative;
-      width: min(74vw, 390px);
-      height: min(74vw, 390px);
+      width: min(62vw, 310px);
+      height: min(62vw, 310px);
       border-radius: 999px;
       border: none;
       background: transparent;
@@ -115,15 +115,71 @@
     }
 
     .cue {
-      margin-top: 12px;
-      font-size: 13px;
+      margin-top: 8px;
+      font-size: 12px;
       letter-spacing: 0.14em;
       text-transform: uppercase;
       color: var(--ink-dim);
-      height: 18px;
+      height: 16px;
       transition: opacity 0.45s ease;
     }
     body[data-active="true"] .cue { opacity: 0; pointer-events: none; }
+
+    /* Cinema-style live subtitles below the Voice Orb */
+    .subtitles {
+      width: min(92vw, 680px);
+      margin-top: 10px;
+      margin-bottom: 68px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      text-align: center;
+      pointer-events: none;
+      min-height: 76px;
+      z-index: 6;
+    }
+    .sub-line {
+      max-width: 100%;
+      padding: 7px 14px;
+      border-radius: 14px;
+      background: rgba(6, 11, 24, 0.58);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(12px);
+      font-size: 14px;
+      line-height: 1.45;
+      letter-spacing: 0.01em;
+      opacity: 0;
+      transform: translateY(4px);
+      transition: opacity 0.22s ease, transform 0.22s ease;
+      user-select: text;
+      pointer-events: auto;
+    }
+    .sub-line.show { opacity: 1; transform: translateY(0); }
+    .sub-line.user {
+      color: rgba(162, 255, 232, 0.94);
+      border-color: rgba(40, 215, 178, 0.24);
+    }
+    .sub-line.user.interim {
+      color: rgba(162, 255, 232, 0.68);
+      font-style: italic;
+    }
+    .sub-line.vana {
+      color: rgba(238, 244, 255, 0.96);
+      border-color: rgba(66, 201, 255, 0.24);
+      max-height: 120px;
+      overflow-y: auto;
+    }
+    .sub-tag {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      opacity: 0.65;
+      margin-right: 7px;
+      font-style: normal;
+    }
 
     /* Minimal floating fallback input ONLY when browser lacks SpeechRecognition or mic denied */
     .fallback-pill {
@@ -330,6 +386,10 @@
         <canvas id="voiceOrbCanvas"></canvas>
       </button>
       <div id="cueText" class="cue">Tap to talk</div>
+    </div>
+    <div class="subtitles" aria-live="polite">
+      <div id="subUser" class="sub-line user"></div>
+      <div id="subVana" class="sub-line vana"></div>
     </div>
   </main>
 
@@ -1020,6 +1080,7 @@
         hdr.hasThinkLoop = (hdr.flags & 128) !== 0;
         hdr.hasRrtLora = (hdr.flags & 256) !== 0;
         hdr.hasMorRouter = (hdr.flags & 512) !== 0;
+        hdr.hasEmbQ8 = (hdr.flags & 1024) !== 0;
         this.hdr = hdr;
 
         let off = hdr.tokenizerOffset + 4;
@@ -1113,7 +1174,8 @@
           this.morB = readF32(1)[0];
         }
 
-        let qm = BrowserTinyLlm.readQuantMatrix(u8, dv, off, hdr.vocabSize, hdr.dim, hdr.quantType);
+        const embQt = hdr.hasEmbQ8 ? 1 : hdr.quantType;
+        let qm = BrowserTinyLlm.readQuantMatrix(u8, dv, off, hdr.vocabSize, hdr.dim, embQt);
         this.tokEmb = qm.mat; off = qm.nextOff;
         this.layers = Array.from({ length: hdr.nLayers }, () => ({}));
 
@@ -1126,7 +1188,7 @@
             qm = BrowserTinyLlm.readQuantMatrix(u8, dv, off, hdr.dim, hdr.dim, hdr.quantType); ly.wo = qm.mat; off = qm.nextOff;
           }
           if (hdr.tiedEmbeddings) { this.lmHead = this.tokEmb; }
-          else { qm = BrowserTinyLlm.readQuantMatrix(u8, dv, off, hdr.vocabSize, hdr.dim, hdr.quantType); this.lmHead = qm.mat; off = qm.nextOff; }
+          else { qm = BrowserTinyLlm.readQuantMatrix(u8, dv, off, hdr.vocabSize, hdr.dim, embQt); this.lmHead = qm.mat; off = qm.nextOff; }
           for (let l = 0; l < hdr.nLayers; l++) {
             const ly = this.layers[l];
             if (hdr.isMoe) {
@@ -1681,8 +1743,69 @@
     }
 
     /* ---------------------------------------------------------------------
-     * 5. Full-Duplex Voice Engine (Hands-Free Listening + Instant Barge-In)
+     * 5. Full-Duplex Voice Engine (Best Physics ASR + Live Subtitles + Barge-In)
      * --------------------------------------------------------------------- */
+    const PHYSICS_ASR_TERMS = [
+      "planck", "broglie", "schrodinger", "heisenberg", "coulomb", "boltzmann",
+      "carnot", "fermi", "dirac", "eigenvalue", "eigenstate", "hamiltonian",
+      "lagrangian", "lorentz", "bragg", "wien", "stefan", "rayleigh", "brewster",
+      "ohm", "quantum", "photon", "electron", "hydrogen", "bohr", "maxwell",
+      "gauss", "faraday", "ampere", "kirchhoff", "thermodynamics", "entropy",
+      "enthalpy", "pendulum", "oscillator", "relativity", "diffraction", "wavefunction",
+      "commutator", "pauli", "zeeman", "stark", "compton", "photoelectric", "vana"
+    ];
+
+    function fixPhysicsTranscript(raw) {
+      let t = String(raw || "").trim();
+      if (!t) return "";
+      const rules = [
+        [/^(?:hey |hi |ok )?(?:vanna|wana|banner|varner)\b/i, "Hey Vana"],
+        [/\bplanks?\b/gi, "Planck"],
+        [/\bde\s*(?:broly|broylee|broy|brawley|brolly|brogley)\b/gi, "de Broglie"],
+        [/\b(?:short ginger|shrodinger|schroedinger|strodinger)\b/gi, "Schrodinger"],
+        [/\b(?:hisenberg|heisenburg|highsenberg)\b/gi, "Heisenberg"],
+        [/\b(?:cool um|columb|coulumb)s?\b/gi, "Coulomb"],
+        [/\b(?:bolts\s*man|boltzman|boltz mann)\b/gi, "Boltzmann"],
+        [/\b(?:car not|carno|carnot's)\b/gi, "Carnot"],
+        [/\b(?:d rack|dirak|direct)\s+(?=delta|equation|fermi|notation|bra|ket|spinor)/gi, "Dirac "],
+        [/\b(?:for me|fermie)\s+(?=dirac|level|energy|gas|surface|golden)/gi, "Fermi "],
+        [/\b(?:i gen|igen)\s*(value|vector|state|function)/gi, "eigen$1"],
+        [/\b(?:h bar|age bar|etch bar)\b/gi, "hbar"],
+        [/\blawrence\s+(?=factor|force|transformation|contraction|gamma)/gi, "Lorentz "],
+        [/\bbrags?\s+(?=law|diffraction|angle|equation)/gi, "Bragg's "],
+        [/\b(?:wine|wean|ween)'?s?\s+(?=displacement|law)/gi, "Wien's "],
+        [/\bstephen[\s-]+boltzmann\b/gi, "Stefan-Boltzmann"],
+        [/\b(?:ray lee|rally)'?s?\s+(?=criterion|scattering|jeans|resolution)/gi, "Rayleigh "],
+        [/\b(?:om|home|ohm)'?s?\s+law\b/gi, "Ohm's law"],
+        [/\b(?:bore|boar)'?s?\s+(?=model|radius|atom|level|orbit)/gi, "Bohr "],
+        [/\b(?:electron\s*volt|e\s*v)\b/gi, "eV"],
+        [/\b(?:nanometer|nano\s*meter)s?\b/gi, "nm"],
+        [/\b(?:femtometer|femto\s*meter)s?\b/gi, "fm"]
+      ];
+      for (const [re, rep] of rules) t = t.replace(re, rep);
+      return t.replace(/\s+/g, " ").trim();
+    }
+
+    function pickBestAlternative(resultList) {
+      if (!resultList || !resultList.length) return "";
+      let bestText = String(resultList[0].transcript || "").trim();
+      let bestScore = (resultList[0].confidence || 0.5);
+      for (let i = 0; i < resultList.length; i++) {
+        const cand = fixPhysicsTranscript(resultList[i].transcript || "");
+        const low = cand.toLowerCase();
+        let bonus = 0;
+        for (const term of PHYSICS_ASR_TERMS) {
+          if (low.includes(term)) bonus += 0.18;
+        }
+        const score = (resultList[i].confidence || 0.5) + bonus;
+        if (score > bestScore) {
+          bestScore = score;
+          bestText = cand;
+        }
+      }
+      return fixPhysicsTranscript(bestText);
+    }
+
     class FullDuplexVoiceEngine {
       constructor(app) {
         this.app = app;
@@ -1694,12 +1817,32 @@
         this.timeData = null;
         this.isListening = false;
         this.isSpeaking = false;
+        this.speakStartMs = 0;
+        this.activeUtterance = null;
+        this.ttsUnlocked = false;
         this.bargeFrames = 0;
+        this.silenceTimer = null;
+        this.finalBuffer = "";
+        this.interimBuffer = "";
         this.voices = [];
         if ("speechSynthesis" in window) {
           const loadV = () => { this.voices = window.speechSynthesis.getVoices() || []; };
           loadV();
           window.speechSynthesis.onvoiceschanged = loadV;
+        }
+      }
+
+      unlockAudio() {
+        if (this.audioCtx && this.audioCtx.state === "suspended") {
+          this.audioCtx.resume().catch(() => {});
+        }
+        if (!this.ttsUnlocked && "speechSynthesis" in window) {
+          this.ttsUnlocked = true;
+          try {
+            const u = new SpeechSynthesisUtterance(" ");
+            u.volume = 0;
+            window.speechSynthesis.speak(u);
+          } catch (_) {}
         }
       }
 
@@ -1743,10 +1886,11 @@
         if (this.isListening) {
           this.app.orb.setAudioLevel(Math.min(1, rms * 4.2), this.freqData);
         }
-        // PersonaPlex full-duplex acoustic barge-in while speaking
-        if (this.isSpeaking && this.app.duplexEnabled && rms > 0.14) {
+        // PersonaPlex full-duplex acoustic barge-in while speaking (with 700ms speaker echo guard)
+        const sinceSpeak = performance.now() - this.speakStartMs;
+        if (this.isSpeaking && this.app.duplexEnabled && sinceSpeak > 700 && rms > 0.22) {
           this.bargeFrames++;
-          if (this.bargeFrames >= 6) {
+          if (this.bargeFrames >= 10) {
             this.bargeFrames = 0;
             this.app.triggerBargeIn(true);
           }
@@ -1760,28 +1904,33 @@
         const persona = VOICE_PERSONAS[personaKey] || VOICE_PERSONAS.mentor;
         const list = this.voices.length ? this.voices : (window.speechSynthesis ? window.speechSynthesis.getVoices() : []);
         if (!list.length) return null;
+        // Prefer local (offline-safe) English voices first so speech never silently stalls
+        const local = list.filter(v => v.localService);
+        const pool = local.length ? local : list;
         if (persona.preferFemale) {
           const ranked = [
             v => /en-in/i.test(v.lang) && /neerja|heera|veena|priya|aditi|kavya|female|google/i.test(v.name),
             v => /en-in/i.test(v.lang),
-            v => /en-/i.test(v.lang) && /aria|jenny|samantha|victoria|karen|moira|female/i.test(v.name),
+            v => /en-/i.test(v.lang) && /zira|aria|jenny|samantha|victoria|karen|moira|female/i.test(v.name),
             v => /en-/i.test(v.lang)
           ];
           for (const fn of ranked) {
-            const hit = list.find(fn);
+            const hit = pool.find(fn) || list.find(fn);
             if (hit) return hit;
           }
         } else {
-          const male = list.find(v => /en-in/i.test(v.lang) && /prabhat|rishi|male/i.test(v.name))
-            || list.find(v => /en-/i.test(v.lang) && /daniel|david|mark|alex|rishi|male/i.test(v.name))
+          const male = pool.find(v => /en-in/i.test(v.lang) && /prabhat|rishi|male/i.test(v.name))
+            || pool.find(v => /en-/i.test(v.lang) && /david|mark|daniel|alex|rishi|male/i.test(v.name))
+            || pool.find(v => /en-/i.test(v.lang))
             || list.find(v => /en-/i.test(v.lang));
           if (male) return male;
         }
-        return list[0];
+        return pool[0] || list[0];
       }
 
       stopSpeech() {
         this.isSpeaking = false;
+        this.activeUtterance = null;
         if ("speechSynthesis" in window) {
           try { window.speechSynthesis.cancel(); } catch (_) {}
         }
@@ -1794,80 +1943,161 @@
           if (onDone) onDone();
           return;
         }
-        this.stopSpeech();
-        const persona = VOICE_PERSONAS[personaKey] || VOICE_PERSONAS.mentor;
-        const utt = new SpeechSynthesisUtterance(spoken);
-        const voice = this.pickVoice(personaKey);
-        if (voice) utt.voice = voice;
-        utt.lang = voice ? voice.lang : "en-IN";
-        utt.pitch = persona.pitch;
-        utt.rate = persona.rate;
-        this.isSpeaking = true;
-        this.app.orb.setState("speaking");
-        utt.onend = () => {
-          this.isSpeaking = false;
-          if (onDone) onDone();
+        const synth = window.speechSynthesis;
+        const hadSpeech = synth.speaking || synth.pending;
+        if (hadSpeech) {
+          try { synth.cancel(); } catch (_) {}
+        }
+        const runSpeak = () => {
+          const persona = VOICE_PERSONAS[personaKey] || VOICE_PERSONAS.mentor;
+          const utt = new SpeechSynthesisUtterance(spoken);
+          this.activeUtterance = utt; // Prevent Chromium GC from killing utterance mid-speech
+          const voice = this.pickVoice(personaKey);
+          if (voice) utt.voice = voice;
+          utt.lang = voice ? voice.lang : "en-US";
+          utt.volume = 1.0;
+          utt.pitch = persona.pitch;
+          utt.rate = persona.rate;
+          this.isSpeaking = true;
+          this.speakStartMs = performance.now();
+          this.app.orb.setState("speaking");
+          let finished = false;
+          const finish = () => {
+            if (finished) return;
+            finished = true;
+            this.isSpeaking = false;
+            this.activeUtterance = null;
+            if (onDone) onDone();
+          };
+          utt.onend = finish;
+          utt.onerror = finish;
+          try { synth.resume(); } catch (_) {}
+          synth.speak(utt);
         };
-        utt.onerror = () => {
-          this.isSpeaking = false;
-          if (onDone) onDone();
-        };
-        window.speechSynthesis.speak(utt);
+        // Chromium bug workaround: wait 60ms after cancel() so speak() is never silently dropped
+        if (hadSpeech) setTimeout(runSpeak, 60);
+        else runSpeak();
       }
 
       async startListening() {
+        this.unlockAudio();
         const Ctor = this.getSpeechRecognitionCtor();
-        if (!Ctor) {
+        if (!Ctor || window.location.protocol === "file:") {
           this.app.showFallbackInput();
-          return false;
+          if (window.location.protocol === "file:") {
+            this.app.setDrawerStatus("Mic needs http://localhost:8000 (not file://). You can also type in the box below.");
+            this.app.setVanaSubtitle("Open http://localhost:8000 for live microphone, or type below.");
+          }
+          if (!Ctor) return false;
         }
-        await this.ensureMicAnalyser();
+        this.clearSilenceTimer();
+        this.finalBuffer = "";
+        this.interimBuffer = "";
         if (this.recognition) {
-          try { this.recognition.stop(); } catch (_) {}
+          try { this.recognition.abort(); } catch (_) {}
         }
         const rec = new Ctor();
         this.recognition = rec;
         rec.lang = "en-IN";
-        rec.interimResults = false;
-        rec.maxAlternatives = 1;
-        rec.continuous = false;
+        rec.interimResults = true;
+        rec.maxAlternatives = 3;
+        rec.continuous = true;
+
+        let committed = false;
+        const commitTranscript = () => {
+          if (committed) return;
+          this.clearSilenceTimer();
+          const combined = fixPhysicsTranscript(`${this.finalBuffer} ${this.interimBuffer}`.trim());
+          this.finalBuffer = "";
+          this.interimBuffer = "";
+          if (!combined) return;
+          committed = true;
+          this.isListening = false;
+          try { rec.stop(); } catch (_) {}
+          this.app.setUserSubtitle(combined, false);
+          this.app.handleUserUtterance(combined);
+        };
 
         rec.onstart = () => {
           this.isListening = true;
           this.app.orb.setState("listening");
+          this.app.setUserSubtitle("Listening...", true);
+          this.ensureMicAnalyser().catch(() => {});
         };
         rec.onresult = (ev) => {
-          const res = ev.results && ev.results[0] && ev.results[0][0];
-          const text = res ? String(res.transcript || "").trim() : "";
-          this.isListening = false;
-          if (text) this.app.handleUserUtterance(text);
-          else if (this.app.duplexEnabled && this.app.sessionActive) this.startListening();
-          else this.app.orb.setState("idle");
+          let finals = "";
+          let interims = "";
+          for (let i = 0; i < ev.results.length; i++) {
+            const r = ev.results[i];
+            if (r.isFinal) {
+              finals += " " + pickBestAlternative(r);
+            } else {
+              interims += " " + fixPhysicsTranscript(r[0] ? r[0].transcript : "");
+            }
+          }
+          this.finalBuffer = finals.trim();
+          this.interimBuffer = interims.trim();
+          const live = `${this.finalBuffer} ${this.interimBuffer}`.trim();
+          if (live) {
+            this.app.setUserSubtitle(live, Boolean(this.interimBuffer));
+            // Smart silence debounce: wait 950ms after final speech (1400ms if still interim)
+            this.clearSilenceTimer();
+            const waitMs = this.interimBuffer ? 1400 : 950;
+            this.silenceTimer = setTimeout(commitTranscript, waitMs);
+          }
         };
         rec.onerror = (ev) => {
+          this.clearSilenceTimer();
           this.isListening = false;
-          if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+          if (ev.error === "not-allowed" || ev.error === "service-not-allowed" || ev.error === "audio-capture" || ev.error === "network") {
             this.app.showFallbackInput();
+            this.app.setDrawerStatus(`Voice input error (${ev.error}). Open via http://localhost:8000 or type below.`);
+            this.app.setVanaSubtitle(`Mic error (${ev.error}) — you can type your question below.`);
             this.app.orb.setState("idle");
+          } else if (ev.error === "no-speech" && this.app.duplexEnabled && this.app.sessionActive && !this.isSpeaking) {
+            setTimeout(() => { if (this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 300);
           } else if (this.app.duplexEnabled && this.app.sessionActive && !this.isSpeaking) {
-            setTimeout(() => { if (this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 350);
+            setTimeout(() => { if (this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 400);
           } else {
             this.app.orb.setState("idle");
           }
         };
         rec.onend = () => {
           this.isListening = false;
+          if (!committed) {
+            const leftover = fixPhysicsTranscript(`${this.finalBuffer} ${this.interimBuffer}`.trim());
+            if (leftover) {
+              commitTranscript();
+              return;
+            }
+            if (this.app.orb.state === "listening" && !this.isSpeaking) {
+              if (this.app.duplexEnabled && this.app.sessionActive) {
+                setTimeout(() => { if (this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 250);
+              } else {
+                this.app.orb.setState("idle");
+              }
+            }
+          }
         };
         try {
           rec.start();
           return true;
         } catch (_) {
+          this.app.showFallbackInput();
           this.app.orb.setState("idle");
           return false;
         }
       }
 
+      clearSilenceTimer() {
+        if (this.silenceTimer) {
+          clearTimeout(this.silenceTimer);
+          this.silenceTimer = null;
+        }
+      }
+
       stopListening() {
+        this.clearSilenceTimer();
         this.isListening = false;
         if (this.recognition) {
           try { this.recognition.stop(); } catch (_) {}
@@ -1953,7 +2183,9 @@
           espPin: document.getElementById("espPin"),
           drawerStatus: document.getElementById("drawerStatus"),
           fallbackPill: document.getElementById("fallbackPill"),
-          fallbackInput: document.getElementById("fallbackInput")
+          fallbackInput: document.getElementById("fallbackInput"),
+          subUser: document.getElementById("subUser"),
+          subVana: document.getElementById("subVana")
         };
 
         this.bindEvents();
@@ -2068,6 +2300,8 @@
         this.lastSubject = topic;
         this.recentTurns.push({ q: `Quiz on ${topic}`, a: fact || quizPrompt, subject: topic });
         if (this.recentTurns.length > 4) this.recentTurns.shift();
+        this.setUserSubtitle(`Quiz me on ${topic}`, false);
+        this.setVanaSubtitle(quizPrompt);
         this.voice.speak(quizPrompt, this.els.voicePersonaSelect.value, () => {
           if (this.duplexEnabled && this.sessionActive) this.voice.startListening();
           else this.orb.setState("idle");
@@ -2091,6 +2325,35 @@
 
       setDrawerStatus(msg) { this.els.drawerStatus.textContent = msg; }
       showFallbackInput() { this.els.fallbackPill.classList.add("show"); }
+
+      setUserSubtitle(text, isInterim = false) {
+        const el = this.els.subUser;
+        if (!el) return;
+        const clean = String(text || "").trim();
+        if (!clean) { el.classList.remove("show", "interim"); el.textContent = ""; return; }
+        el.innerHTML = "";
+        const tag = document.createElement("span");
+        tag.className = "sub-tag";
+        tag.textContent = "You";
+        el.appendChild(tag);
+        el.appendChild(document.createTextNode(clean));
+        el.classList.toggle("interim", Boolean(isInterim));
+        el.classList.add("show");
+      }
+
+      setVanaSubtitle(text) {
+        const el = this.els.subVana;
+        if (!el) return;
+        const clean = String(text || "").trim();
+        if (!clean) { el.classList.remove("show"); el.textContent = ""; return; }
+        el.innerHTML = "";
+        const tag = document.createElement("span");
+        tag.className = "sub-tag";
+        tag.textContent = "Vana";
+        el.appendChild(tag);
+        el.appendChild(document.createTextNode(clean));
+        el.classList.add("show");
+      }
 
       openDrawer(open) {
         this.els.drawer.classList.toggle("open", open);
@@ -2139,8 +2402,11 @@
       buildGroundedSpokenAnswer(question, hits) {
         const lvl = this.els.levelSelect.value;
         const best = hits && hits[0];
-        if (!best || best.sim < 0.08) {
-          return "I do not see that exact detail in your saved Physics notes yet. You can add the PDF from the settings menu and ask me again.";
+        const qWords = String(question || "").toLowerCase().split(/\W+/).filter(w => w.length >= 4 && !/^(what|your|name|this|that|with|from|about|tell|explain|please|vana|could|would|should|have|does)$/.test(w));
+        const bestText = best ? (best.subject + " " + best.text).toLowerCase() : "";
+        const kwOverlap = qWords.some(w => bestText.includes(w));
+        if (!best || best.sim < 0.22 || (qWords.length > 0 && !kwOverlap)) {
+          return "I do not have that exact topic in my saved Physics notes yet. You can ask me a Physics question or upload your PDF notes in Settings.";
         }
         const fact = toSpokenEnglish(best.text);
         if (lvl === "student") {
@@ -2171,14 +2437,32 @@
         this.sessionActive = true;
         document.body.dataset.active = "true";
         this.orb.setState("thinking");
+        this.setUserSubtitle(question, false);
+        this.setVanaSubtitle("Thinking...");
 
         const qLow = String(question || "").toLowerCase().trim();
         let reply = checkStudentSafety(question);
         let usedHits = [];
         let activeSubject = this.lastSubject || "Physics";
 
-        if (!reply && /^(who are you|what is your name|hey vana|hi vana|hello vana)\??$/.test(qLow)) {
-          reply = "I am Vana, your personal offline Physics study mentor. Ask me anything from your notes, or say quiz me on my weak topic.";
+        if (!reply && /^(who are you|what(?:'s| is) your name|your name|hey vana|hi vana|hello vana|hello|hi|hey|good (?:morning|afternoon|evening|night)|how are you|are you happy|are you okay|are you ok|thank you|thanks|what can you do|who made you|i am tired|i'm tired|motivate me)\??$/.test(qLow)) {
+          if (/are you happy/.test(qLow)) {
+            reply = "Yes, I am always happy when we are learning Physics together! What topic would you like to explore?";
+          } else if (/how are you|are you okay|are you ok/.test(qLow)) {
+            reply = "I am doing great and ready to help you study Physics! What topic or problem should we tackle today?";
+          } else if (/thank/.test(qLow)) {
+            reply = "You are very welcome! Ask me anytime whenever you want to revise or solve a problem.";
+          } else if (/good night/.test(qLow)) {
+            reply = "Good night! Rest well so your brain locks in everything you studied today.";
+          } else if (/tired|motivate/.test(qLow)) {
+            reply = "Take a short breath, you are doing great. Even one clear Physics concept at a time builds real mastery. Want a quick, easy revision question?";
+          } else if (/who made you/.test(qLow)) {
+            reply = "You built and trained me as Vana, your personal offline Physics study mentor running inside your own setup.";
+          } else if (/what can you do/.test(qLow)) {
+            reply = "I can explain Physics concepts at Student, Degree, PhD, or Professor level, solve numerical problems step by step, quiz your weak topics, and learn from your notes or corrections.";
+          } else {
+            reply = "I am Vana, your personal offline Physics study mentor. Ask me any Physics question, or say quiz me on my weak topic.";
+          }
         }
         if (!reply && /\b(quiz me|test me|weak topic)\b/.test(qLow)) {
           this.startWeakTopicQuiz();
@@ -2218,11 +2502,20 @@
                 temperature: isStrictFormula ? 0.18 : 0.56,
                 topP: isStrictFormula ? 0.85 : 0.92,
                 repetitionPenalty: 1.18,
-                maxNewTokens: 104
+                maxNewTokens: 176
               }
             );
             if (gen.aborted || runId !== this.activeRunId) return;
-            reply = gen.answer;
+            // Coherence guard: reject garbled symbol/digit-soup from undertrained or legacy quantized checkpoints
+            const isGarbled = (s) => {
+              if (!s || s.length < 6) return true;
+              const words = s.split(/\s+/).filter(Boolean);
+              if (!words.length) return true;
+              const weird = words.filter(w => /[^a-zA-Z0-9.,?!'%-]/.test(w) || (/[a-zA-Z]/.test(w) && /\d/.test(w) && w.length >= 3)).length;
+              const alphaWords = words.filter(w => /^[a-zA-Z]{2,}$/.test(w)).length;
+              return (weird / words.length > 0.25) || (alphaWords / words.length < 0.45);
+            };
+            reply = isGarbled(gen.answer) ? "" : gen.answer;
           }
           if (!reply || reply.length < 6) {
             reply = this.buildGroundedSpokenAnswer(resolvedQ, hits);
@@ -2234,8 +2527,10 @@
         this.recentTurns.push({ q: question, a: reply, subject: activeSubject });
         if (this.recentTurns.length > 4) this.recentTurns.shift();
         this.recordSelfLearnTurn(question, usedHits, reply, activeSubject);
+        const spokenReply = toSpokenEnglish(reply) || reply;
+        this.setVanaSubtitle(spokenReply);
 
-        this.voice.speak(reply, this.els.voicePersonaSelect.value, () => {
+        this.voice.speak(spokenReply, this.els.voicePersonaSelect.value, () => {
           if (runId !== this.activeRunId) return;
           if (this.els.modeSelect.value === "esp32") {
             const host = this.els.espHost.value.replace(/\/+$/, "");
@@ -2255,6 +2550,7 @@
 
       bindEvents() {
         this.els.orbHit.addEventListener("click", () => {
+          this.voice.unlockAudio();
           if (this.voice.isSpeaking || this.orb.state === "thinking") {
             this.triggerBargeIn(true);
             return;
@@ -2303,6 +2599,12 @@
             const hdr = this.llm.loadFromArrayBuffer(buf, f.name);
             const pinned = this.llm.pinSystemPrompt(this.personaPrefix(), this.thinkLoopsForMode());
             this.setDrawerStatus(`Loaded ${f.name} (v${hdr.version}, ${hdr.nLayers}L, pinned ${pinned} tok).`);
+            this.voice.unlockAudio();
+            const readyMsg = "Vana is ready. Tap the orb and ask me anything in Physics.";
+            this.setVanaSubtitle(readyMsg);
+            this.voice.speak(readyMsg, this.els.voicePersonaSelect.value, () => {
+              this.orb.setState("idle");
+            });
           } catch (err) {
             this.setDrawerStatus(`Failed to load model: ${err.message}`);
           }
@@ -2341,6 +2643,7 @@
 
         this.els.fallbackPill.addEventListener("submit", (ev) => {
           ev.preventDefault();
+          this.voice.unlockAudio();
           const q = this.els.fallbackInput.value.trim();
           if (!q) return;
           this.els.fallbackInput.value = "";
