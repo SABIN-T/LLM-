@@ -3,6 +3,7 @@
 A fully on-device, offline talking & texting AI study companion built for the **ESP32-S3 N16R8** (240 MHz dual-core Xtensa LX7 + PIE SIMD, 512 KB internal SRAM, 8 MB Octal PSRAM, 16 MB Flash) using **C/C++ (ESP-IDF)**, **2,048-bit Hyperdimensional Computing (BSC)**, a **quantized 11M Q4_0 TinyLlama**, **Dual-Core Voice I/O**, and a **Multi-Agent Offline Web View**.
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/SABIN-T/LLM-/blob/main/tools/llm_train/train_colab.ipynb)
+[![Open In Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/SABIN-T/LLM-/blob/main/tools/llm_train/train_kaggle.ipynb)
 
 ---
 
@@ -58,10 +59,10 @@ A fully on-device, offline talking & texting AI study companion built for the **
 ### 1. Try Immediately in Browser (No Hardware Needed)
 Open `web/index.html` in **Microsoft Edge** (best for `Microsoft Neerja Natural` Indian English voice) or Chrome.
 
-### 2. Train on Free Google Colab (ZERO Outside Data — 1-Zip Upload)
-1. Run `python tools\llm_train\add_personaplex_voice_style.py` locally to enrich your Physics dataset with PersonaPlex spoken dialogues and package **`tools/llm_train/data/colab_physics_data.zip`** (`~17.8 MB`).
-2. Click the **Open In Colab** badge above (or open `tools/llm_train/train_colab.ipynb`), select **Runtime -> Change runtime type -> T4 GPU**, and upload `colab_physics_data.zip` when prompted (zero external HuggingFace downloads needed!).
-3. Run all cells to train all 4 stages (`--local_only` Pretrain -> `<think>` + Spoken Persona SFT -> BitDistill `TQ1_58` -> SimPO RL), verify `<= 10.375 MB`, and download **`model_26m_think_moe_bitnet.tllm`** (or `32m_think_moe_bitnet`).
+### 2. Train on Google Colab or Free Kaggle GPU (ZERO Outside Data — 1-Zip Upload)
+1. **Google Colab (G4 / A100 / L4 / T4):** Click the **Open In Colab** badge above (`tools/llm_train/train_colab.ipynb`), select your GPU, and click **Runtime -> Run all** (auto-mounts Google Drive `MyDrive/physics_training_data/` and backs up every stage!).
+2. **Free Kaggle GPU (30 hrs/week FREE T4 x2 / P100, 12-hr sessions):** Click the **Open In Kaggle** badge above (`tools/llm_train/train_kaggle.ipynb`), enable **Accelerator: GPU T4 x2** + **Internet: ON** + **Persistence: Files only**, attach `colab_physics_data.zip` via **+ Add Input**, and click **Run All**.
+3. Both notebooks train all 4 stages (`--local_only` Pretrain -> `<think>` + Spoken Persona SFT -> BitDistill `TQ1_0` + lossless `Q8_0` embeddings -> SimPO RL), verify `<= 10.375 MB`, and export **`model_43m_vana_v4.tllm`**.
 
 ### 3. Build & Flash to ESP32-S3 N16R8 (ESP-IDF v5.3+ PowerShell)
 Plug USB-C data cable into the ESP32-S3 **`UART`** port, check its COM port in Device Manager (e.g. `COM5`), and run:
