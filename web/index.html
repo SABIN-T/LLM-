@@ -2555,10 +2555,8 @@
         if (v === "fast") return 1;
         if (v === "balanced") return 2;
         if (v === "deep") return 3;
-        const low = String(question || "").toLowerCase();
-        if (/\b(derive|prove|compare|paradox|step by step|why)\b/.test(low)) return 3;
-        if (low.split(/\s+/).length <= 7 && !/\b(explain|how)\b/.test(low)) return 1;
-        return 2;
+        // Auto mode MUST use the model's trained native thinkLoops (3 for 43m_vana_v4 RRT LoRA) so layers are never skipped!
+        return (this.llm && this.llm.loaded && this.llm.hdr && this.llm.hdr.thinkLoops) ? this.llm.hdr.thinkLoops : 3;
       }
 
       personaPrefix() {
@@ -2724,8 +2722,10 @@
         }
         const qCleanLow = cleanedQuestion.toLowerCase();
 
-        if (!reply && /^(who are you|what(?:'s| is) your name|your name|hey vana|hi vana|hello vana|hello|hi|hey|good (?:morning|afternoon|evening|night)|how are you|are you happy|are you okay|are you ok|thank you|thanks|what can you do|who made you|i am tired|i'm tired|motivate me)\??$/.test(qCleanLow)) {
-          if (/are you happy/.test(qCleanLow)) {
+        if (!reply && /^(who are you|what(?:'s| is) your name|your name|hey vana|hi vana|hello vana|hello|hi|hey|(?:hi|hello|hey)?\s*can you hear me|are you listening|are you there|mic check|testing|good (?:morning|afternoon|evening|night)|how are you|are you happy|are you okay|are you ok|thank you|thanks|what can you do|who made you|i am tired|i'm tired|motivate me)[.!?\s]*$/.test(qCleanLow)) {
+          if (/can you hear me|are you listening|are you there|mic check|testing/.test(qCleanLow)) {
+            reply = "Yes, I can hear you loud and clear! Ask me any Physics question whenever you are ready.";
+          } else if (/are you happy/.test(qCleanLow)) {
             reply = "Yes, I am always happy when we are learning Physics together! What topic would you like to explore?";
           } else if (/how are you|are you okay|are you ok/.test(qCleanLow)) {
             reply = "I am doing great and ready to help you study Physics! What topic or problem should we tackle today?";
