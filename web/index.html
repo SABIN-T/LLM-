@@ -1667,9 +1667,17 @@
         const loopsOvr = opts.thinkLoopsOverride ?? 0;
         const effLoops = this.hdr.hasThinkLoop ? Math.max(1, Math.min(3, loopsOvr || this.hdr.thinkLoops)) : 1;
 
+        const compressFactForCtx = (rawFact) => String(rawFact || "")
+          .replace(/\s+/g, " ")
+          .replace(/\b(?:please note that|it is important to note that|from your saved notes,?|according to your notes,?)\s*/gi, "")
+          .trim()
+          .slice(0, 185);
         let prompt = (personaPrefix ? `${personaPrefix}\n` : "") + "<|facts|>\n";
         if (facts && facts.length) {
-          for (const f of facts.slice(0, 3)) prompt += `- ${String(f).slice(0, 220)}\n`;
+          for (const f of facts.slice(0, 3)) {
+            const cf = compressFactForCtx(f);
+            if (cf) prompt += `- ${cf}\n`;
+          }
         } else {
           prompt += "- (none)\n";
         }

@@ -72,7 +72,7 @@ Vana's dataset (`33,081` pure teacher-grade SFT rows + `46,672+` clean pretrain 
 
 ---
 
-## 5. The 5-Agent Autonomous Vana Studio (`.agents/skills/` & `tools/`)
+## 5. The 7-Agent Autonomous Vana Studio (`.agents/skills/` & `tools/`)
 
 | Agent | Command | Purpose |
 | :--- | :--- | :--- |
@@ -81,6 +81,8 @@ Vana's dataset (`33,081` pure teacher-grade SFT rows + `46,672+` clean pretrain 
 | **3. `vana-step-verifier`** | `python tools/vana_step_verifier.py [--model file.tllm]` | Executive **7-Phase GO/NO-GO Gate** across Dataset, Boundary, PyTorch↔JS Parity, C Runtime, Voice UI, Colab/Kaggle AST, and Binary/Git hygiene. |
 | **4. `vana-physics-examiner`** | `python tools/vana_physics_examiner.py --model file.tllm` | Live **Direct + Rephrased Physics Exam** via Node.js (`BrowserTinyLlm`) across all Physics domains. |
 | **5. `vana-esp32-deployer`** | `python tools/vana_esp32_deployer.py --check \| --flash --port COM5 --model file.tllm` | ESP32-S3 N16R8 pre-flight (`sdkconfig.defaults`, `partitions.csv`, COM ports, `.tllm` header) and 1-command build + flash. |
+| **6. `vana-voice-tuner`** | `python tools/vana_voice_tuner.py --audit \| --preset teacher_warm` | Audits & tunes Physics Teacher prosody, scientist pronunciation lexicon (*de Broglie, Poiseuille, Weizsäcker, Cauchy, Fourier, Noether*), and guides Kokoro-82M / Pocket-TTS / Sherpa-ONNX / ESP-SR. |
+| **7. `token-optimizer`** | `python tools/token_optimizer.py --mode cli\|toon\|text` | Cuts token usage by 30%–85% for Claude, Gemini & Antigravity (RTK-style CLI log compression, TOON JSON serialization, LLMLingua-style prompt trimming) + Vana's built-in `compressFactForCtx()` & pinned KV prefix cache. |
 
 ---
 
