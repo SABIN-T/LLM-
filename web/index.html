@@ -2011,28 +2011,31 @@
         const persona = VOICE_PERSONAS[personaKey] || VOICE_PERSONAS.mentor;
         const list = this.voices.length ? this.voices : (window.speechSynthesis ? window.speechSynthesis.getVoices() : []);
         if (!list.length) return null;
-        // Prefer local (offline-safe) English voices first so speech never silently stalls
+        // Prefer Natural / Neural teacher voices first (Edge Neerja/Aria Natural, Google voices), then local offline voices
         const local = list.filter(v => v.localService);
-        const pool = local.length ? local : list;
         if (persona.preferFemale) {
           const ranked = [
-            v => /en-in/i.test(v.lang) && /neerja|heera|veena|priya|aditi|kavya|female|google/i.test(v.name),
+            v => /en-in/i.test(v.lang) && /natural/i.test(v.name) && /neerja|heera|priya|aditi|kavya|female/i.test(v.name),
+            v => /en-/i.test(v.lang) && /natural/i.test(v.name) && /aria|jenny|sonia|libby|emma|ava|female/i.test(v.name),
+            v => /en-in/i.test(v.lang) && /google|neerja|heera|veena|priya|female/i.test(v.name),
             v => /en-in/i.test(v.lang),
-            v => /en-/i.test(v.lang) && /zira|aria|jenny|samantha|victoria|karen|moira|female/i.test(v.name),
+            v => /en-/i.test(v.lang) && /google.*female|zira|samantha|victoria|karen|moira/i.test(v.name),
             v => /en-/i.test(v.lang)
           ];
           for (const fn of ranked) {
-            const hit = pool.find(fn) || list.find(fn);
+            const hit = list.find(fn) || local.find(fn);
             if (hit) return hit;
           }
         } else {
-          const male = pool.find(v => /en-in/i.test(v.lang) && /prabhat|rishi|male/i.test(v.name))
-            || pool.find(v => /en-/i.test(v.lang) && /david|mark|daniel|alex|rishi|male/i.test(v.name))
-            || pool.find(v => /en-/i.test(v.lang))
+          const male = list.find(v => /en-in/i.test(v.lang) && /natural/i.test(v.name) && /prabhat|rishi|male/i.test(v.name))
+            || list.find(v => /en-/i.test(v.lang) && /natural/i.test(v.name) && /guy|ryan|andrew|brian|male/i.test(v.name))
+            || local.find(v => /en-in/i.test(v.lang) && /prabhat|rishi|male/i.test(v.name))
+            || local.find(v => /en-/i.test(v.lang) && /david|mark|daniel|alex|rishi|male/i.test(v.name))
+            || local.find(v => /en-/i.test(v.lang))
             || list.find(v => /en-/i.test(v.lang));
           if (male) return male;
         }
-        return pool[0] || list[0];
+        return local[0] || list[0];
       }
 
       captureInterruptedSnapshot() {
@@ -2057,8 +2060,10 @@
       }
 
       stopSpeech() {
+        this.speakSeqId = (this.speakSeqId || 0) + 1;
         this.isSpeaking = false;
         this.activeUtterance = null;
+        if (this.pauseTimer) { clearTimeout(this.pauseTimer); this.pauseTimer = null; }
         if ("speechSynthesis" in window) {
           try { window.speechSynthesis.cancel(); } catch (_) {}
         }
@@ -2072,46 +2077,74 @@
           return;
         }
         const synth = window.speechSynthesis;
+        const seqId = (this.speakSeqId || 0) + 1;
+        this.speakSeqId = seqId;
+        if (this.pauseTimer) { clearTimeout(this.pauseTimer); this.pauseTimer = null; }
         const hadSpeech = synth.speaking || synth.pending;
         if (hadSpeech) {
           try { synth.cancel(); } catch (_) {}
         }
-        const runSpeak = () => {
-          const persona = VOICE_PERSONAS[personaKey] || VOICE_PERSONAS.mentor;
-          const utt = new SpeechSynthesisUtterance(spoken);
-          this.activeUtterance = utt; // Prevent Chromium GC from killing utterance mid-speech
-          this.currentSpokenText = spoken;
-          this.spokenCharIndex = 0;
-          const voice = this.pickVoice(personaKey);
-          if (voice) utt.voice = voice;
-          utt.lang = voice ? voice.lang : "en-US";
-          utt.volume = 1.0;
-          utt.pitch = persona.pitch;
-          utt.rate = persona.rate;
-          this.isSpeaking = true;
-          this.speakStartMs = performance.now();
-          this.app.orb.setState("speaking");
-          utt.onboundary = (ev) => {
-            if (typeof ev.charIndex === "number" && ev.charIndex >= 0) {
-              this.spokenCharIndex = ev.charIndex;
-            }
-          };
-          let finished = false;
-          const finish = () => {
-            if (finished) return;
-            finished = true;
+
+        const persona = VOICE_PERSONAS[personaKey] || VOICE_PERSONAS.mentor;
+        const voice = this.pickVoice(personaKey);
+        const sentences = spoken.split(/(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
+        const chunks = sentences.length ? sentences : [spoken];
+
+        this.currentSpokenText = spoken;
+        this.spokenCharIndex = 0;
+        this.isSpeaking = true;
+        this.speakStartMs = performance.now();
+        this.app.orb.setState("speaking");
+
+        let charBase = 0;
+        const speakChunk = (idx) => {
+          if (this.speakSeqId !== seqId) return;
+          if (idx >= chunks.length) {
             this.isSpeaking = false;
             this.activeUtterance = null;
             if (onDone) onDone();
+            return;
+          }
+          const chunk = chunks[idx];
+          const utt = new SpeechSynthesisUtterance(chunk);
+          this.activeUtterance = utt; // Prevent Chromium GC from killing utterance mid-speech
+          if (voice) utt.voice = voice;
+          utt.lang = voice ? voice.lang : "en-IN";
+          utt.volume = 1.0;
+
+          // Physics Teacher Prosody: warm lift on hooks/questions, calm deliberate pace on formulas
+          const isFormula = /\b(equals|divided by|squared|cubed|times|h bar|lambda|kelvin|electron volts|square root|per second|over)\b/i.test(chunk);
+          const isQuestionOrHook = /[?!]$/.test(chunk) || /^(?:Great|Good|Sharp|Notice|Think of|Imagine|Let us)/i.test(chunk);
+          utt.rate = Math.max(0.76, Math.min(1.12, persona.rate * (isFormula ? 0.91 : (isQuestionOrHook ? 0.98 : 0.96))));
+          utt.pitch = Math.max(0.85, Math.min(1.18, persona.pitch + (isQuestionOrHook ? 0.04 : 0.0)));
+
+          const baseOffset = charBase;
+          utt.onboundary = (ev) => {
+            if (this.speakSeqId === seqId && typeof ev.charIndex === "number" && ev.charIndex >= 0) {
+              this.spokenCharIndex = baseOffset + ev.charIndex;
+            }
           };
-          utt.onend = finish;
-          utt.onerror = finish;
+          let advanced = false;
+          const next = () => {
+            if (advanced || this.speakSeqId !== seqId) return;
+            advanced = true;
+            charBase += chunk.length + 1;
+            const pauseMs = isFormula ? 210 : 150;
+            if (idx + 1 < chunks.length) {
+              this.pauseTimer = setTimeout(() => speakChunk(idx + 1), pauseMs);
+            } else {
+              speakChunk(idx + 1);
+            }
+          };
+          utt.onend = next;
+          utt.onerror = next;
           try { synth.resume(); } catch (_) {}
           synth.speak(utt);
         };
+
         // Chromium bug workaround: wait 60ms after cancel() so speak() is never silently dropped
-        if (hadSpeech) setTimeout(runSpeak, 60);
-        else runSpeak();
+        if (hadSpeech) this.pauseTimer = setTimeout(() => speakChunk(0), 60);
+        else speakChunk(0);
       }
 
       async startListening() {
