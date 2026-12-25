@@ -76,20 +76,24 @@ def simpo_step(
     }
 
 
-def make_rejected_answer(chosen_ans: str, alt_ans: str, rng: random.Random) -> str:
-    """Generate a realistic negative response (missing <think>, repetition loop, garble/leak, or wrong fact)."""
+def make_rejected_answer(chosen_ans: str, alt_ans: str, rng: random.Random, has_facts: bool = False) -> str:
+    """Generate a realistic negative response (false refusal, repetition loop, garble, missing <think>, or wrong fact)."""
     r = rng.random()
-    if r < 0.25 and "</think>" in chosen_ans:
+    is_chosen_refusal = "don't cover that" in chosen_ans.lower()
+    if has_facts and (not is_chosen_refusal) and r < 0.25:
+        # Negative 0: false refusal when the answer IS present in <|facts|>!
+        return "<think>1. Check notes.</think>\nI want to stay honest with you—your uploaded notes don't cover that question yet."
+    if r < 0.45 and "</think>" in chosen_ans:
         # Negative 1: skips thinking entirely and outputs terse/unreasoned tail
         tail = chosen_ans.split("</think>", 1)[1].strip()
         words = tail.split()
         return " ".join(words[: max(4, len(words) // 2)])
-    if r < 0.55:
+    if r < 0.72:
         # Negative 2: degenerate repetition loop (teaches Nougat-style anti-loop preference!)
         base = chosen_ans.split("</think>")[-1].strip()
         frag = " ".join(base.split()[:6]) or "The answer is"
         return f"{frag}. {frag}. {frag}. {frag}."
-    if r < 0.78:
+    if r < 0.88:
         # Negative 3: leaked scratchpad / garbled OCR symbol-soup (teaches zero-noise preference!)
         return "1. Identify topic State Physics units:0 over 2 L, level equals unknown. 2. Verify whilecOL plus 3ot|pluu."
     # Negative 4: off-topic / wrong-fact answer
@@ -118,7 +122,8 @@ class SimpoPairDataset(Dataset):
             p_ids = [self.bos_id] + tokenizer.encode(r["prompt"]).ids
             c_ids = tokenizer.encode(r["answer"]).ids + [self.eos_id]
             # Use real logged mistake (`rejected`) from Vana self-learning if present!
-            rej_txt = r.get("rejected") or make_rejected_answer(r["answer"], rng.choice(answers_pool), rng)
+            has_facts = "- (none)" not in r["prompt"]
+            rej_txt = r.get("rejected") or make_rejected_answer(r["answer"], rng.choice(answers_pool), rng, has_facts=has_facts)
             r_ids = tokenizer.encode(rej_txt).ids + [self.eos_id]
 
             def pack(ans_ids: List[int]) -> Tuple[List[int], List[int]]:
@@ -167,7 +172,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=5e-5)
     parser.add_argument("--beta", type=float, default=2.0)
     parser.add_argument("--gamma", type=float, default=0.5)
-    parser.add_argument("--sft_weight", type=float, default=0.1)
+    parser.add_argument("--sft_weight", type=float, default=0.5)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
