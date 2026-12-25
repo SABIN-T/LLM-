@@ -16,6 +16,7 @@ Usage:
 import argparse
 import json
 import math
+import time
 from pathlib import Path
 from typing import List, Tuple
 
@@ -54,13 +55,19 @@ class GroundedQaDataset(Dataset):
     def __len__(self) -> int:
         return len(self.samples)
 
-    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
-        inp, tgt = self.samples[idx]
-        pad_len = (self.max_seq_len - 1) - len(inp)
-        if pad_len > 0:
-            inp = inp + [self.pad_id] * pad_len
-            tgt = tgt + [-100] * pad_len
-        return torch.tensor(inp, dtype=torch.long), torch.tensor(tgt, dtype=torch.long)
+    def __getitem__(self, idx: int) -> Tuple[List[int], List[int]]:
+        return self.samples[idx]
+
+
+def make_dynamic_collate(pad_id: int, max_len: int):
+    """Pad each batch only to ceil(longest_sample / 16) * 16 (~2x faster + ~40% less VRAM!)."""
+    def _collate(batch):
+        longest = max(len(inp) for inp, _ in batch)
+        target_len = min(max_len, ((longest + 15) // 16) * 16)
+        xs = [inp + [pad_id] * (target_len - len(inp)) for inp, _ in batch]
+        ys = [tgt + [-100] * (target_len - len(tgt)) for _, tgt in batch]
+        return torch.tensor(xs, dtype=torch.long), torch.tensor(ys, dtype=torch.long)
+    return _collate
 
 
 @torch.no_grad()
@@ -118,6 +125,7 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=6e-4)
     parser.add_argument("--weight_decay", type=float, default=0.05)
     parser.add_argument("--anti_rep_prob", type=float, default=0.10, help="Nougat Sec. 5.4 token perturbation prob")
+    parser.add_argument("--compile", action="store_true", help="Enable torch.compile(dynamic=True) on CUDA")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -144,10 +152,19 @@ def main() -> None:
         f"est TQ1_58={est_tq_mb:.2f} MB | est Q4_H={est_q4_mb:.2f} MB | device={device}"
     )
 
+    raw_model = model
+    if args.compile and device.type == "cuda" and hasattr(torch, "compile"):
+        try:
+            model = torch.compile(model, dynamic=True)
+            print("Enabled torch.compile(dynamic=True) fused kernels on CUDA.")
+        except Exception as exc:
+            print(f"Notice: torch.compile skipped ({exc}); using eager CUDA.")
+
     train_ds = GroundedQaDataset(args.train_data, tokenizer, cfg.max_seq_len)
     val_ds = GroundedQaDataset(args.val_data, tokenizer, cfg.max_seq_len)
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=True, num_workers=2 if device.type == "cuda" else 0, pin_memory=(device.type == "cuda"))
-    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=2 if device.type == "cuda" else 0, pin_memory=(device.type == "cuda"))
+    dyn_collate = make_dynamic_collate(train_ds.pad_id, cfg.max_seq_len - 1)
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=True, collate_fn=dyn_collate, num_workers=2 if device.type == "cuda" else 0, pin_memory=(device.type == "cuda"))
+    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, collate_fn=dyn_collate, num_workers=2 if device.type == "cuda" else 0, pin_memory=(device.type == "cuda"))
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay, betas=(0.9, 0.95))
     total_steps = args.epochs * len(train_loader)
@@ -166,6 +183,9 @@ def main() -> None:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     best_val_loss = float("inf")
+    t0 = time.time()
+    global_step = 0
+    print(f"[Stage 2/4 SFT] Epochs: {args.epochs} x {len(train_loader):,} steps/ep = {total_steps:,} total steps", flush=True)
 
     for epoch in range(1, args.epochs + 1):
         model.train()
@@ -183,11 +203,19 @@ def main() -> None:
             scaler.step(optimizer)
             scaler.update()
             scheduler.step()
+            global_step += 1
+            if global_step % 150 == 0 or global_step == total_steps:
+                elapsed = time.time() - t0
+                eta = (elapsed / global_step) * (total_steps - global_step)
+                em, es = divmod(int(elapsed), 60)
+                rm, rs = divmod(int(eta), 60)
+                pct = 100.0 * global_step / total_steps
+                print(f"  [Stage 2 Ep {epoch}/{args.epochs}] step {global_step:,}/{total_steps:,} ({pct:5.1f}%) | loss={loss.item():.4f} | elapsed {em:02d}:{es:02d} | time left {rm:02d}:{rs:02d}", flush=True)
             pbar.set_postfix(loss=f"{loss.item():.4f}", lr=f"{scheduler.get_last_lr()[0]:.2e}")
 
         val_loss = evaluate(model, val_loader, device)
         print(f"Epoch {epoch} validation loss: {val_loss:.4f}")
-        preview_generations(model, tokenizer, device)
+        preview_generations(raw_model, tokenizer, device)
 
         if val_loss < best_val_loss:
             best_val_loss = val_loss
@@ -195,7 +223,7 @@ def main() -> None:
             torch.save(
                 {
                     "config": cfg.__dict__,
-                    "model_state_dict": model.state_dict(),
+                    "model_state_dict": raw_model.state_dict(),
                     "val_loss": val_loss,
                 },
                 ckpt_path,

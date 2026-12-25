@@ -21,6 +21,7 @@ Usage:
 import argparse
 import math
 import re
+import time
 from pathlib import Path
 from typing import List
 
@@ -111,6 +112,7 @@ def main() -> None:
     parser.add_argument("--batch_size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=8e-4)
     parser.add_argument("--local_only", action="store_true", help="Never download external datasets; require local corpus")
+    parser.add_argument("--compile", action="store_true", help="Enable torch.compile fused kernels on CUDA")
     parser.add_argument("--prepare_only", action="store_true")
     args = parser.parse_args()
 
@@ -134,9 +136,16 @@ def main() -> None:
         return
 
     model = TinyLlama(cfg).to(device)
+    raw_model = model
+    if args.compile and device.type == "cuda" and hasattr(torch, "compile"):
+        try:
+            model = torch.compile(model)
+            print("Enabled torch.compile() fused kernels on CUDA.")
+        except Exception as exc:
+            print(f"Notice: torch.compile skipped ({exc}); using eager CUDA.")
     print(
-        f"Stage 1 Pre-Training: preset={args.preset} | total={model.num_parameters():,} | "
-        f"active={model.active_parameters():,} | steps={args.steps} | device={device}"
+        f"Stage 1 Pre-Training: preset={args.preset} | total={raw_model.num_parameters():,} | "
+        f"active={raw_model.active_parameters():,} | steps={args.steps} | device={device}"
     )
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.05, betas=(0.9, 0.95))
@@ -155,6 +164,8 @@ def main() -> None:
 
     max_start = len(token_stream) - seq_len - 1
     model.train()
+    t0 = time.time()
+    print(f"[Stage 1/4 Pretrain] Total steps: {args.steps:,} (batch_size={args.batch_size})", flush=True)
     pbar = tqdm(range(1, args.steps + 1), desc="Stage 1 Pretrain")
     for step in pbar:
         starts = torch.randint(0, max_start, (args.batch_size,))
@@ -172,7 +183,13 @@ def main() -> None:
         scaler.update()
         scheduler.step()
 
-        if step % 50 == 0 or step == args.steps:
+        if step % 100 == 0 or step == args.steps:
+            elapsed = time.time() - t0
+            eta = (elapsed / step) * (args.steps - step)
+            em, es = divmod(int(elapsed), 60)
+            rm, rs = divmod(int(eta), 60)
+            pct = 100.0 * step / args.steps
+            print(f"  [Stage 1] step {step:,}/{args.steps:,} ({pct:5.1f}%) | loss={loss.item():.4f} | elapsed {em:02d}:{es:02d} | time left {rm:02d}:{rs:02d}", flush=True)
             pbar.set_postfix(loss=f"{loss.item():.4f}", lr=f"{scheduler.get_last_lr()[0]:.2e}")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -180,7 +197,7 @@ def main() -> None:
         {
             "preset": args.preset,
             "config": cfg.__dict__,
-            "model_state_dict": model.state_dict(),
+            "model_state_dict": raw_model.state_dict(),
             "stage": "pretrain_english",
             "steps": args.steps,
         },

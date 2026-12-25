@@ -25,6 +25,7 @@ import argparse
 import json
 from pathlib import Path
 import random
+import time
 from typing import List, Tuple
 
 import torch
@@ -126,10 +127,6 @@ class SimpoPairDataset(Dataset):
                 pm = max(0, len(p_ids) - 1)
                 for i in range(min(pm, len(tgt))):
                     tgt[i] = -100
-                pad = (max_seq_len - 1) - len(inp)
-                if pad > 0:
-                    inp = inp + [self.pad_id] * pad
-                    tgt = tgt + [-100] * pad
                 return inp, tgt
 
             cx, cy = pack(c_ids)
@@ -140,13 +137,24 @@ class SimpoPairDataset(Dataset):
         return len(self.pairs)
 
     def __getitem__(self, idx: int):
-        cx, cy, rx, ry = self.pairs[idx]
+        return self.pairs[idx]
+
+
+def make_simpo_dynamic_collate(pad_id: int, max_len: int):
+    def _collate(batch):
+        longest = max(max(len(cx), len(rx)) for cx, _, rx, _ in batch)
+        tlen = min(max_len, ((longest + 15) // 16) * 16)
+        cxs = [cx + [pad_id] * (tlen - len(cx)) for cx, _, _, _ in batch]
+        cys = [cy + [-100] * (tlen - len(cy)) for _, cy, _, _ in batch]
+        rxs = [rx + [pad_id] * (tlen - len(rx)) for _, _, rx, _ in batch]
+        rys = [ry + [-100] * (tlen - len(ry)) for _, _, _, ry in batch]
         return (
-            torch.tensor(cx, dtype=torch.long),
-            torch.tensor(cy, dtype=torch.long),
-            torch.tensor(rx, dtype=torch.long),
-            torch.tensor(ry, dtype=torch.long),
+            torch.tensor(cxs, dtype=torch.long),
+            torch.tensor(cys, dtype=torch.long),
+            torch.tensor(rxs, dtype=torch.long),
+            torch.tensor(rys, dtype=torch.long),
         )
+    return _collate
 
 
 def main() -> None:
@@ -174,7 +182,8 @@ def main() -> None:
 
     tok = Tokenizer.from_file(str(args.tokenizer))
     ds = SimpoPairDataset(args.train_data, tok, cfg.max_seq_len)
-    loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True, num_workers=2 if device.type == "cuda" else 0, pin_memory=(device.type == "cuda"))
+    dyn_collate = make_simpo_dynamic_collate(ds.pad_id, cfg.max_seq_len - 1)
+    loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True, collate_fn=dyn_collate, num_workers=2 if device.type == "cuda" else 0, pin_memory=(device.type == "cuda"))
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
 
     use_amp = device.type == "cuda"
@@ -182,6 +191,8 @@ def main() -> None:
     scaler = torch.amp.GradScaler("cuda", enabled=(use_amp and amp_dtype == torch.float16))
 
     step = 0
+    t0 = time.time()
+    print(f"[Stage 4/4 SimPO] Total steps: {args.steps:,} (batch_size={args.batch_size})", flush=True)
     while step < args.steps:
         for cx, cy, rx, ry in loader:
             cx, cy, rx, ry = cx.to(device, non_blocking=True), cy.to(device, non_blocking=True), rx.to(device, non_blocking=True), ry.to(device, non_blocking=True)
@@ -195,7 +206,12 @@ def main() -> None:
             scaler.update()
             step += 1
             if step % 25 == 0 or step == args.steps:
-                print(f"SimPO step {step}/{args.steps} | loss={m['loss']:.4f} margin={m['margin']:.3f} acc={m['reward_acc']*100:.1f}%")
+                elapsed = time.time() - t0
+                eta = (elapsed / step) * (args.steps - step)
+                em, es = divmod(int(elapsed), 60)
+                rm, rs = divmod(int(eta), 60)
+                pct = 100.0 * step / args.steps
+                print(f"  [Stage 4] step {step:,}/{args.steps:,} ({pct:5.1f}%) | loss={m['loss']:.4f} margin={m['margin']:.3f} acc={m['reward_acc']*100:.1f}% | elapsed {em:02d}:{es:02d} | time left {rm:02d}:{rs:02d}", flush=True)
             if step >= args.steps:
                 break
 

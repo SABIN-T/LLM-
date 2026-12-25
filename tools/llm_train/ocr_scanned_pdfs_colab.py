@@ -22,6 +22,8 @@ import re
 from pathlib import Path
 from typing import List
 
+from clean_and_enrich_vana_data import is_garbled_text
+
 EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
 ROLE_DEGREE = "You are Vana, a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree."
 
@@ -85,12 +87,13 @@ def main() -> None:
 
     added_qa = 0
     added_pre = 0
+    dropped_noisy = 0
     with args.out_train.open("a", encoding="utf-8") as f_tr, args.out_pretrain.open("a", encoding="utf-8") as f_pre:
         for pdf_path in pdfs:
             doc = fitz.open(str(pdf_path))
             subj = pdf_path.stem.replace("_", " ")
             n_pages = min(len(doc), args.max_pages_per_pdf)
-            print(f"OCR [{pdf_path.name}]: processing {n_pages}/{len(doc)} pages...")
+            print(f"OCR [{pdf_path.name}]: processing {n_pages}/{len(doc)} pages...", flush=True)
             for pno in range(n_pages):
                 pix = doc[pno].get_pixmap(dpi=150)
                 img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
@@ -99,6 +102,9 @@ def main() -> None:
                 lines = reader.readtext(img, detail=0, paragraph=True)
                 txt = clean_ocr_text(" ".join(lines))
                 for ch in chunk_paragraphs(txt):
+                    if is_garbled_text(ch, min_len=40):
+                        dropped_noisy += 1
+                        continue
                     f_pre.write(ch + "\n")
                     added_pre += 1
                     row = {
@@ -119,7 +125,7 @@ def main() -> None:
                     added_qa += 1
             doc.close()
 
-    print(f"Colab GPU OCR complete: added {added_qa:,} Q&A rows and {added_pre:,} pretrain paragraphs.")
+    print(f"Colab GPU OCR complete: added {added_qa:,} clean Q&A rows, {added_pre:,} pretrain paragraphs (dropped {dropped_noisy:,} noisy OCR chunks).", flush=True)
 
 
 if __name__ == "__main__":
