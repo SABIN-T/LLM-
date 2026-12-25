@@ -196,25 +196,28 @@ def text_to_teacher_rows(
         m_law = re.search(r"\b([A-Z][a-z']+(?:'s)?\s+(?:law|principle|theorem|equation|effect|rule|model|paradox|limit|modulus))\b", core, re.I)
         m_def = re.search(r"\b([A-Z][a-z]+(?:\s+[a-z]+){0,3})\s+(?:is defined as|is called|is known as|states that|describes|measures)\b", core)
         if m_law:
-            q = f"Explain {m_law.group(1)} clearly."
+            term = m_law.group(1)
+            q_list = [f"Explain {term} clearly.", f"Can you teach me what {term} really means in {topic}?"]
         elif m_def:
-            q = f"What is {m_def.group(1).lower()} in {topic}?"
+            term = m_def.group(1).lower()
+            q_list = [f"What is {term} in {topic}?", f"How would you explain {term} simply?"]
         else:
-            q = f"Explain this {topic} concept clearly like a teacher."
+            q_list = [f"Explain this {topic} concept clearly like a teacher."]
 
         spoken = elevate_to_teacher_tone(core, "", source_name, rng)
-        prompt = f"{LEVEL_PREFIXES.get(level, LEVEL_PREFIXES['Degree'])}\n<|facts|>\n- {core}\n<|q|>{q}\n<|a|>"
         ans = (
             "<think>1. Identify the core physics concept from the curated source. "
             "2. Explain the intuition and relation clearly like a warm physics mentor.</think>\n"
             + spoken
         )
-        qa_rows.append({
-            "prompt": prompt,
-            "answer": ans,
-            "rejected": "I want to stay honest with you—your uploaded notes don't cover that question yet.",
-            "source": f"HARVEST_{source_name}",
-        })
+        for q in q_list:
+            prompt = f"{LEVEL_PREFIXES.get(level, LEVEL_PREFIXES['Degree'])}\n<|facts|>\n- {core}\n<|q|>{q}\n<|a|>"
+            qa_rows.append({
+                "prompt": prompt,
+                "answer": ans,
+                "rejected": "I want to stay honest with you—your uploaded notes don't cover that question yet.",
+                "source": f"HARVEST_{source_name}",
+            })
     return qa_rows, pre_lines
 
 
