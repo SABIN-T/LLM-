@@ -2123,18 +2123,22 @@
         this.finalBuffer = "";
         this.interimBuffer = "";
         if (this.recognition) {
-          try { this.recognition.abort(); } catch (_) {}
+          const prev = this.recognition;
+          this.recognition = null;
+          prev.onstart = prev.onresult = prev.onerror = prev.onend = null;
+          try { prev.abort(); } catch (_) {}
         }
         const rec = new Ctor();
         this.recognition = rec;
-        rec.lang = "en-IN";
+        rec.lang = navigator.language && navigator.language.startsWith("en") ? navigator.language : "en-IN";
         rec.interimResults = true;
         rec.maxAlternatives = 3;
         rec.continuous = true;
 
         let committed = false;
+        let gotAnyResult = false;
         const commitTranscript = () => {
-          if (committed) return;
+          if (committed || this.recognition !== rec) return;
           this.clearSilenceTimer();
           const combined = fixPhysicsTranscript(`${this.finalBuffer} ${this.interimBuffer}`.trim());
           this.finalBuffer = "";
@@ -2148,12 +2152,14 @@
         };
 
         rec.onstart = () => {
+          if (this.recognition !== rec) return;
           this.isListening = true;
           this.app.orb.setState("listening");
           this.app.setUserSubtitle("Listening...", true);
-          this.ensureMicAnalyser().catch(() => {});
         };
         rec.onresult = (ev) => {
+          if (this.recognition !== rec) return;
+          gotAnyResult = true;
           let finals = "";
           let interims = "";
           for (let i = 0; i < ev.results.length; i++) {
@@ -2169,13 +2175,14 @@
           const live = `${this.finalBuffer} ${this.interimBuffer}`.trim();
           if (live) {
             this.app.setUserSubtitle(live, Boolean(this.interimBuffer));
-            // Smart silence debounce: wait 950ms after final speech (1400ms if still interim)
+            // Smart silence debounce: wait 900ms after final speech (1350ms if still interim)
             this.clearSilenceTimer();
-            const waitMs = this.interimBuffer ? 1400 : 950;
+            const waitMs = this.interimBuffer ? 1350 : 900;
             this.silenceTimer = setTimeout(commitTranscript, waitMs);
           }
         };
         rec.onerror = (ev) => {
+          if (this.recognition !== rec) return;
           this.clearSilenceTimer();
           this.isListening = false;
           if (ev.error === "not-allowed" || ev.error === "service-not-allowed" || ev.error === "audio-capture" || ev.error === "network") {
@@ -2184,14 +2191,15 @@
             this.app.setVanaSubtitle(`Mic error (${ev.error}) — you can type your question below.`);
             this.app.orb.setState("idle");
           } else if (ev.error === "no-speech" && this.app.duplexEnabled && this.app.sessionActive && !this.isSpeaking) {
-            setTimeout(() => { if (this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 300);
+            setTimeout(() => { if (this.recognition === rec && this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 350);
           } else if (this.app.duplexEnabled && this.app.sessionActive && !this.isSpeaking) {
-            setTimeout(() => { if (this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 400);
+            setTimeout(() => { if (this.recognition === rec && this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 450);
           } else {
             this.app.orb.setState("idle");
           }
         };
         rec.onend = () => {
+          if (this.recognition !== rec) return;
           this.isListening = false;
           if (!committed) {
             const leftover = fixPhysicsTranscript(`${this.finalBuffer} ${this.interimBuffer}`.trim());
@@ -2201,7 +2209,7 @@
             }
             if (this.app.orb.state === "listening" && !this.isSpeaking) {
               if (this.app.duplexEnabled && this.app.sessionActive) {
-                setTimeout(() => { if (this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 250);
+                setTimeout(() => { if (this.recognition === rec && this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 300);
               } else {
                 this.app.orb.setState("idle");
               }

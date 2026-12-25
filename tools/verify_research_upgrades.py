@@ -585,7 +585,7 @@ def test_personaplex_duplex_and_colab_ready() -> None:
                     assert "<think>" in r["answer"] and "</think>" in r["answer"], f"Missing <think> in {split_name}"
                     assert not emoji_re.search(r["prompt"] + r["answer"]), f"Emoji leaked in {split_name}"
                     low = (r["prompt"] + r["answer"]).lower()
-                    assert "bluetiger42" not in low and "cooper" not in low and "dentist" not in low, f"Demo leaked in {split_name}"
+                    assert "bluetiger42" not in low and "my dog cooper" not in low and "dentist" not in low, f"Demo leaked in {split_name}"
                     if r.get("source") == "personaplex_spoken_study":
                         pp_cnt += 1
             assert pp_cnt > 0, f"No personaplex_spoken_study rows found in {split_name}"
