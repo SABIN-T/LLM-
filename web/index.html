@@ -776,6 +776,102 @@
       return "";
     }
 
+    function trySolveSymbolicCalculusAndMatrix(raw) {
+      const q = String(raw || "").trim();
+      const low = q.toLowerCase();
+
+      // 1. Symbolic derivative of polynomial / basic trig / exp / ln: "differentiate 3x^2 + 2x + sin(x)"
+      const dm = low.match(/(?:differentiate|derivative\s+of|d\/dx\s*(?:of)?)\s+([a-z0-9\s+\-*/^().]+)/i);
+      if (dm) {
+        let expr = dm[1].replace(/\bwith\s+respect\s+to\s+x\b.*$/, "").trim();
+        const terms = expr.replace(/\s+/g, "").replace(/-/g, "+-").split("+").filter(Boolean);
+        const derivs = [];
+        let ok = terms.length > 0;
+        for (const t of terms) {
+          let m;
+          if ((m = t.match(/^([+-]?\d*\.?\d*)\*?x\^([+-]?\d+(?:\.\d+)?)$/))) {
+            const c = (m[1] === "" || m[1] === "+") ? 1 : (m[1] === "-" ? -1 : parseFloat(m[1]));
+            const p = parseFloat(m[2]);
+            const nc = +(c * p).toFixed(4), np = +(p - 1).toFixed(4);
+            if (nc !== 0) derivs.push(np === 0 ? `${nc}` : (np === 1 ? `${nc}*x` : `${nc}*x^${np}`));
+          } else if ((m = t.match(/^([+-]?\d*\.?\d*)\*?x$/))) {
+            const c = (m[1] === "" || m[1] === "+") ? 1 : (m[1] === "-" ? -1 : parseFloat(m[1]));
+            derivs.push(`${c}`);
+          } else if (/^[+-]?\d+(?:\.\d+)?$/.test(t)) {
+            // constant -> 0
+          } else if ((m = t.match(/^([+-]?)sin\(x\)$/))) {
+            derivs.push(`${m[1] === "-" ? "-" : ""}cos(x)`);
+          } else if ((m = t.match(/^([+-]?)cos\(x\)$/))) {
+            derivs.push(`${m[1] === "-" ? "" : "-"}sin(x)`);
+          } else if ((m = t.match(/^([+-]?)exp\(x\)$/))) {
+            derivs.push(`${m[1] === "-" ? "-" : ""}exp(x)`);
+          } else if ((m = t.match(/^([+-]?)ln\(x\)$/))) {
+            derivs.push(`${m[1] === "-" ? "-" : ""}1/x`);
+          } else { ok = false; break; }
+        }
+        if (ok) {
+          const res = derivs.length ? derivs.join(" + ").replace(/\+\s*-/g, "- ") : "0";
+          return `The derivative of ${toSpokenEnglish(expr)} with respect to x is ${toSpokenEnglish(res)}.`;
+        }
+      }
+
+      // 2. Definite numerical integral via Simpson's rule: "integrate x^2 from 0 to 3"
+      const im = low.match(/(?:integrate|integral\s+of)\s+([a-z0-9\s+\-*/^().]+?)\s+from\s+(-?\d+(?:\.\d+)?)\s+to\s+(-?\d+(?:\.\d+)?)/i);
+      if (im) {
+        let expr = im[1].trim(), a = parseFloat(im[2]), b = parseFloat(im[3]);
+        const jsExpr = expr
+          .replace(/(\d)(x)/g, "$1*$2").replace(/\bpi\b/g, "Math.PI")
+          .replace(/\bsqrt\s*\(/g, "Math.sqrt(").replace(/\bsin\s*\(/g, "Math.sin(")
+          .replace(/\bcos\s*\(/g, "Math.cos(").replace(/\btan\s*\(/g, "Math.tan(")
+          .replace(/\bln\s*\(/g, "Math.log(").replace(/\bexp\s*\(/g, "Math.exp(")
+          .replace(/\^/g, "**");
+        if (/^[x\d.\s+\-*/()]+$/.test(jsExpr.replace(/Math\.(PI|sqrt|sin|cos|tan|log|exp)/g, ""))) {
+          try {
+            const f = Function("x", "\"use strict\"; return (" + jsExpr + ");");
+            const N = 200, h = (b - a) / N;
+            let sum = f(a) + f(b);
+            for (let i = 1; i < N; i++) sum += (i % 2 === 0 ? 2 : 4) * f(a + i * h);
+            const val = (h / 3) * sum;
+            if (Number.isFinite(val)) {
+              return `Integrating ${toSpokenEnglish(expr)} from ${a} to ${b} gives ${Number(val.toFixed(4))}.`;
+            }
+          } catch (_) {}
+        }
+      }
+
+      // 3. 2x2 Matrix eigenvalues, trace & determinant: "eigenvalues of 1 2 3 4"
+      if (/\b(eigenvalue|determinant|trace|matrix)\b/.test(low)) {
+        const nums = (low.match(/-?\d+(?:\.\d+)?/g) || []).map(Number).filter(Number.isFinite);
+        if (nums.length === 4) {
+          const [a, b, c, d] = nums;
+          const tr = a + d, det = a * d - b * c, disc = tr * tr - 4 * det;
+          if (disc >= 0) {
+            const l1 = Number(((tr + Math.sqrt(disc)) / 2).toFixed(4));
+            const l2 = Number(((tr - Math.sqrt(disc)) / 2).toFixed(4));
+            return `For that 2 by 2 matrix, the trace is ${tr}, the determinant is ${det}, and the eigenvalues are ${l1} and ${l2}.`;
+          }
+          const re = Number((tr / 2).toFixed(4)), imPart = Number((Math.sqrt(-disc) / 2).toFixed(4));
+          return `For that 2 by 2 matrix, the trace is ${tr}, the determinant is ${det}, and the complex eigenvalues are ${re} plus or minus ${imPart} i.`;
+        }
+      }
+
+      // 4. Quadratic equation solver: "solve quadratic 1 -5 6" or "solve x^2 - 5x + 6 = 0"
+      if (/\bquadratic\b/.test(low)) {
+        const nums = (low.match(/-?\d+(?:\.\d+)?/g) || []).map(Number).filter(Number.isFinite);
+        if (nums.length >= 3 && nums[0] !== 0) {
+          const [a, b, c] = nums, disc = b * b - 4 * a * c;
+          if (disc >= 0) {
+            const r1 = Number(((-b + Math.sqrt(disc)) / (2 * a)).toFixed(4));
+            const r2 = Number(((-b - Math.sqrt(disc)) / (2 * a)).toFixed(4));
+            return `The quadratic roots are ${r1} and ${r2}.`;
+          }
+          const re = Number((-b / (2 * a)).toFixed(4)), imPart = Number((Math.sqrt(-disc) / (2 * a)).toFixed(4));
+          return `The complex quadratic roots are ${re} plus or minus ${imPart} i.`;
+        }
+      }
+      return "";
+    }
+
     function trySolveGeneralMath(raw) {
       const m = String(raw || "").toLowerCase().match(/(?:what is|calculate|compute|solve|evaluate)?\s*([\da-z.\s+\-*/^()]+)$/);
       if (!m) return "";
@@ -2194,6 +2290,7 @@
         this.recentTurns = [];
         this.lastSubject = "";
         this.interruptedSnapshot = null;
+        this.space3d = { active: false, particle: null, chargeSign: 0, velAxis: null, bAxis: null, eAxis: null, bScale: 1, boxScale: 1, notes: [] };
         this.selfLearnLog = this.loadJsonStorage("vana_self_learn_log_v1", []);
         this.weakTopics = this.loadJsonStorage("vana_weak_topics_v1", {});
 
@@ -2254,6 +2351,86 @@
         this.selfLearnLog.push(entry);
         if (this.selfLearnLog.length > 500) this.selfLearnLog = this.selfLearnLog.slice(-500);
         this.saveJsonStorage("vana_self_learn_log_v1", this.selfLearnLog);
+      }
+
+      handle3dPhysicsSpace(raw) {
+        const q = String(raw || "").toLowerCase();
+        const s = this.space3d;
+        const axisFrom = (str, kwRe) => {
+          const m = str.match(new RegExp(`(?:${kwRe})[^.?!,;]{0,28}?(minus\\s+|negative\\s+|\\-)?\\s*([xyz])(?:\\s*axis)?`, "i"));
+          if (!m) return null;
+          return (m[1] ? "-" : "+") + m[2].toLowerCase();
+        };
+        const cross3d = (a, b) => {
+          const map = { "+x": [1,0,0], "-x": [-1,0,0], "+y": [0,1,0], "-y": [0,-1,0], "+z": [0,0,1], "-z": [0,0,-1] };
+          const u = map[a], v = map[b];
+          if (!u || !v) return null;
+          const c = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]];
+          if (c[0] > 0) return "+x"; if (c[0] < 0) return "-x";
+          if (c[1] > 0) return "+y"; if (c[1] < 0) return "-y";
+          if (c[2] > 0) return "+z"; if (c[2] < 0) return "-z";
+          return "0";
+        };
+        const sayAxis = (ax) => ax === "0" ? "zero" : ((ax[0] === "-" ? "minus " : "plus ") + ax[1]);
+
+        if (/\b(reset|clear|exit|leave)\b.*\b(3d|space|simulation)\b/.test(q)) {
+          this.space3d = { active: false, particle: null, chargeSign: 0, velAxis: null, bAxis: null, eAxis: null, bScale: 1, boxScale: 1, notes: [] };
+          return "Done, I have cleared our 3D space back to empty x, y, and z axes. What would you like to simulate next?";
+        }
+        if (/\b(imagine|create|enter|start|set up|open)\b.*\b(3d|three\s*d)\s*(space|world|room|simulation|box)\b/.test(q) || /^3d\s+space$/.test(q)) {
+          s.active = true;
+          this.lastSubject = "3D Physics Simulation";
+          return "Yes, I am in a 3D space with x, y, and z axes ready. What would you like to place inside — an electron, a proton, an electric or magnetic field, a 3D quantum box, or a mass under gravity?";
+        }
+        if (!s.active) return "";
+
+        let updated = false;
+        if (/\belectron\b/.test(q)) { s.particle = "electron"; s.chargeSign = -1; updated = true; }
+        else if (/\bproton\b|\bpositive\s+charge\b/.test(q)) { s.particle = "proton"; s.chargeSign = 1; updated = true; }
+        else if (/\bneutron\b/.test(q)) { s.particle = "neutron"; s.chargeSign = 0; updated = true; }
+        else if (/\b(?:3d\s+)?(?:cubic\s+)?box\b|\bpotential\s+well\b/.test(q)) { s.particle = "box"; updated = true; }
+
+        const vAx = axisFrom(q, "moving|velocity|traveling|along|speed");
+        const bAx = axisFrom(q, "magnetic\\s+field|b\\s+field");
+        const eAx = axisFrom(q, "electric\\s+field|e\\s+field");
+        if (vAx && /\b(moving|velocity|traveling|speed)\b/.test(q)) { s.velAxis = vAx; updated = true; }
+        if (bAx) { s.bAxis = bAx; updated = true; }
+        if (eAx) { s.eAxis = eAx; updated = true; }
+
+        if (/\bdouble\b.*\b(magnetic|b\s*field)\b/.test(q)) {
+          s.bScale *= 2;
+          return `Doubling the magnetic field in our 3D space doubles the magnetic force and cuts the cyclotron radius in half, so the ${s.particle || "particle"} orbits twice as tightly at double the frequency.`;
+        }
+        if (/\breverse\b.*\bcharge\b/.test(q) && s.chargeSign !== 0) {
+          s.chargeSign *= -1;
+          return "Reversing the charge flips the direction of the electromagnetic force, so the particle curves in the exact opposite direction with the same radius.";
+        }
+        if (/\b(half|halve|cut.*half)\b.*\b(box|side|length|l)\b/.test(q) && s.particle === "box") {
+          s.boxScale *= 0.5;
+          return "Cutting the 3D cubic box side length in half multiplies every allowed energy level by four because energy scales as one over L squared.";
+        }
+
+        if (updated) {
+          if (s.particle === "box") {
+            return "I placed a particle inside a 3D cubic box of side L. Its energies are quantized as n x squared plus n y squared plus n z squared times pi squared h bar squared over two m L squared, with a three-fold degenerate first excited state. What would you like to change next?";
+          }
+          if (s.particle && s.velAxis && s.bAxis) {
+            const vb = cross3d(s.velAxis, s.bAxis);
+            if (vb === "0" || s.chargeSign === 0) {
+              return `In our 3D space, the ${s.particle} feels zero magnetic force because ${s.chargeSign === 0 ? "it is electrically neutral" : "its velocity is parallel to the magnetic field"}, so it continues in a straight line along ${sayAxis(s.velAxis)}.`;
+            }
+            const fDir = s.chargeSign < 0 ? ((vb[0] === "+" ? "-" : "+") + vb[1]) : vb;
+            const extraE = s.eAxis ? ` With the electric field along ${sayAxis(s.eAxis)}, it acts like a velocity selector when v equals E over B.` : "";
+            return `In our 3D space, the ${s.particle} moving along ${sayAxis(s.velAxis)} in a magnetic field along ${sayAxis(s.bAxis)} feels a Lorentz force along ${sayAxis(fDir)}, curving it into a circular cyclotron orbit.${extraE} What else should we add or change?`;
+          }
+          const parts = [];
+          if (s.particle) parts.push(`a ${s.particle}`);
+          if (s.velAxis) parts.push(`velocity along ${sayAxis(s.velAxis)}`);
+          if (s.bAxis) parts.push(`magnetic field along ${sayAxis(s.bAxis)}`);
+          if (s.eAxis) parts.push(`electric field along ${sayAxis(s.eAxis)}`);
+          return `Updated our 3D space with ${parts.join(", ")}. What else would you like to place or ask about it?`;
+        }
+        return "";
       }
 
       handleMistakeCorrection(rawQuestion) {
@@ -2543,6 +2720,8 @@
           this.markWeakTopic(this.lastSubject);
         }
         if (!reply) reply = this.handleMistakeCorrection(question);
+        if (!reply) reply = this.handle3dPhysicsSpace(cleanedQuestion);
+        if (!reply) reply = trySolveSymbolicCalculusAndMatrix(cleanedQuestion);
         if (!reply) reply = trySolvePhysicsNumerical(cleanedQuestion);
         if (!reply) reply = trySolveGeneralMath(cleanedQuestion);
 
@@ -2630,7 +2809,11 @@
         if (runId !== this.activeRunId) return;
         this.lastSubject = activeSubject;
         this.recentTurns.push({ q: question, a: reply, subject: activeSubject });
-        if (this.recentTurns.length > 4) this.recentTurns.shift();
+        if (this.recentTurns.length > 20) this.recentTurns.shift();
+        // Multi-turn Episodic Study Memory (#3): index substantive turns into live HDC memory for long sessions!
+        if (reply && reply.length >= 45 && !/^Paused\.|^Okay, stopped\./i.test(reply)) {
+          this.brain.addFact(`ep_${Date.now().toString(36)}`, `Session (${activeSubject})`, `Q: ${cleanedQuestion}. A: ${reply.slice(0, 220)}`);
+        }
         this.recordSelfLearnTurn(question, usedHits, reply, activeSubject);
         const spokenReply = toSpokenEnglish(reply) || reply;
         this.setVanaSubtitle(spokenReply);

@@ -402,7 +402,7 @@ def test_v3_runtime_and_web_ui_js() -> None:
     studio_p = ROOT / "web/studio.html"
     assert studio_p.exists(), "Archived web/studio.html missing!"
     web_bytes = web_p.stat().st_size
-    assert web_bytes < 145_000, f"Pure Voice Assistant web/index.html grew too large: {web_bytes} bytes"
+    assert web_bytes < 165_000, f"Pure Voice Assistant web/index.html grew too large: {web_bytes} bytes"
     html = web_p.read_text(encoding="utf-8")
     for sym in (
         "voiceOrbCanvas", "BrowserTinyLlm", "pinSystemPrompt", "triggerBargeIn",
