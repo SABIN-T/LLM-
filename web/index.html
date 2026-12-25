@@ -1821,6 +1821,8 @@
         this.isListening = false;
         this.isSpeaking = false;
         this.speakStartMs = 0;
+        this.currentSpokenText = "";
+        this.spokenCharIndex = 0;
         this.activeUtterance = null;
         this.ttsUnlocked = false;
         this.bargeFrames = 0;
@@ -1931,6 +1933,27 @@
         return pool[0] || list[0];
       }
 
+      captureInterruptedSnapshot() {
+        const full = String(this.currentSpokenText || "").trim();
+        if (!full) return null;
+        let idx = this.spokenCharIndex;
+        if (idx <= 0 && this.speakStartMs > 0) {
+          // Fallback estimate (~14 chars/sec) when a voice does not emit onboundary
+          const elapsedSec = Math.max(0, (performance.now() - this.speakStartMs) / 1000);
+          idx = Math.min(full.length, Math.floor(elapsedSec * 14));
+        }
+        const sents = full.split(/(?<=[.!?])\s+/).filter(Boolean);
+        let acc = 0, curIdx = 0;
+        for (let i = 0; i < sents.length; i++) {
+          if (idx <= acc + sents[i].length) { curIdx = i; break; }
+          acc += sents[i].length + 1;
+          curIdx = i;
+        }
+        const lastSentence = sents[curIdx] || full.slice(0, 180);
+        const remainingText = sents.slice(curIdx).join(" ").trim();
+        return { lastSentence, remainingText, fullText: full };
+      }
+
       stopSpeech() {
         this.isSpeaking = false;
         this.activeUtterance = null;
@@ -1955,6 +1978,8 @@
           const persona = VOICE_PERSONAS[personaKey] || VOICE_PERSONAS.mentor;
           const utt = new SpeechSynthesisUtterance(spoken);
           this.activeUtterance = utt; // Prevent Chromium GC from killing utterance mid-speech
+          this.currentSpokenText = spoken;
+          this.spokenCharIndex = 0;
           const voice = this.pickVoice(personaKey);
           if (voice) utt.voice = voice;
           utt.lang = voice ? voice.lang : "en-US";
@@ -1964,6 +1989,11 @@
           this.isSpeaking = true;
           this.speakStartMs = performance.now();
           this.app.orb.setState("speaking");
+          utt.onboundary = (ev) => {
+            if (typeof ev.charIndex === "number" && ev.charIndex >= 0) {
+              this.spokenCharIndex = ev.charIndex;
+            }
+          };
           let finished = false;
           const finish = () => {
             if (finished) return;
@@ -2163,6 +2193,7 @@
         this.activeRunId = 0;
         this.recentTurns = [];
         this.lastSubject = "";
+        this.interruptedSnapshot = null;
         this.selfLearnLog = this.loadJsonStorage("vana_self_learn_log_v1", []);
         this.weakTopics = this.loadJsonStorage("vana_weak_topics_v1", {});
 
@@ -2380,7 +2411,10 @@
       }
 
       triggerBargeIn(resumeListening = true) {
-        if (this.voice.isSpeaking && this.lastSubject) this.markWeakTopic(this.lastSubject);
+        if (this.voice.isSpeaking) {
+          this.interruptedSnapshot = this.voice.captureInterruptedSnapshot();
+          if (this.lastSubject) this.markWeakTopic(this.lastSubject);
+        }
         this.activeRunId++;
         this.voice.stopSpeech();
         this.llm.abort();
@@ -2448,39 +2482,81 @@
         let usedHits = [];
         let activeSubject = this.lastSubject || "Physics";
 
-        if (!reply && /^(who are you|what(?:'s| is) your name|your name|hey vana|hi vana|hello vana|hello|hi|hey|good (?:morning|afternoon|evening|night)|how are you|are you happy|are you okay|are you ok|thank you|thanks|what can you do|who made you|i am tired|i'm tired|motivate me)\??$/.test(qLow)) {
-          if (/are you happy/.test(qLow)) {
+        // 1. Natural human stop / pause phrases ("no no", "wait", "stop", "hold on", "enough", "quiet")
+        const pureStopRe = /^(?:no(?:\s+no)+|no|stop(?:\s+(?:it|talking|now|please|vana))?|wait(?:\s+(?:wait|a\s+second|a\s+sec|a\s+moment|please|vana))?|hold\s+on(?:\s+please)?|one\s+second|pause(?:\s+please)?|quiet|be\s+quiet|enough|ok(?:ay)?\s+stop|shut\s+up|cancel|never\s+mind)[.!?\s]*$/i;
+        if (!reply && pureStopRe.test(qLow)) {
+          this.voice.stopSpeech();
+          this.llm.abort();
+          const hasRem = Boolean(this.interruptedSnapshot && this.interruptedSnapshot.remainingText);
+          const pauseNote = hasRem
+            ? "Paused. Say continue to pick up where I stopped, or ask your next question."
+            : "Okay, stopped. Whenever you are ready, ask your next question.";
+          this.setVanaSubtitle(pauseNote);
+          this.orb.setState("idle");
+          return;
+        }
+
+        // 2. Natural human resume / continue phrases ("continue", "go on", "keep going", "finish that")
+        const continueRe = /^(?:continue|go\s+on|keep\s+going|carry\s+on|resume|finish\s+that|go\s+ahead|what\s+were\s+you\s+saying|please\s+continue)[.!?\s]*$/i;
+        if (!reply && continueRe.test(qLow) && this.interruptedSnapshot && this.interruptedSnapshot.remainingText) {
+          reply = `Continuing from where I paused: ${this.interruptedSnapshot.remainingText}`;
+          this.interruptedSnapshot = null;
+        }
+
+        // 3. Strip leading interrupt fillers ("no no wait, ...", "hold on, ...", "stop, ...") & anchor to last sentence!
+        let wasInterruptedFollowup = false;
+        let cleanedQuestion = String(question || "").trim();
+        const leadInterruptRe = /^(?:(?:no\s+no|no|wait\s+wait|wait|hold\s+on|stop|pause|one\s+second|excuse\s+me|sorry\s+vana|hey\s+vana)[,\s]+)+/i;
+        if (leadInterruptRe.test(cleanedQuestion)) {
+          const stripped = cleanedQuestion.replace(leadInterruptRe, "").trim();
+          if (stripped.length >= 3) {
+            cleanedQuestion = stripped;
+            wasInterruptedFollowup = true;
+          }
+        }
+        const qCleanLow = cleanedQuestion.toLowerCase();
+
+        if (!reply && /^(who are you|what(?:'s| is) your name|your name|hey vana|hi vana|hello vana|hello|hi|hey|good (?:morning|afternoon|evening|night)|how are you|are you happy|are you okay|are you ok|thank you|thanks|what can you do|who made you|i am tired|i'm tired|motivate me)\??$/.test(qCleanLow)) {
+          if (/are you happy/.test(qCleanLow)) {
             reply = "Yes, I am always happy when we are learning Physics together! What topic would you like to explore?";
-          } else if (/how are you|are you okay|are you ok/.test(qLow)) {
+          } else if (/how are you|are you okay|are you ok/.test(qCleanLow)) {
             reply = "I am doing great and ready to help you study Physics! What topic or problem should we tackle today?";
-          } else if (/thank/.test(qLow)) {
+          } else if (/thank/.test(qCleanLow)) {
             reply = "You are very welcome! Ask me anytime whenever you want to revise or solve a problem.";
-          } else if (/good night/.test(qLow)) {
+          } else if (/good night/.test(qCleanLow)) {
             reply = "Good night! Rest well so your brain locks in everything you studied today.";
-          } else if (/tired|motivate/.test(qLow)) {
+          } else if (/tired|motivate/.test(qCleanLow)) {
             reply = "Take a short breath, you are doing great. Even one clear Physics concept at a time builds real mastery. Want a quick, easy revision question?";
-          } else if (/who made you/.test(qLow)) {
+          } else if (/who made you/.test(qCleanLow)) {
             reply = "You built and trained me as Vana, your personal offline Physics study mentor running inside your own setup.";
-          } else if (/what can you do/.test(qLow)) {
+          } else if (/what can you do/.test(qCleanLow)) {
             reply = "I can explain Physics concepts at Student, Degree, PhD, or Professor level, solve numerical problems step by step, quiz your weak topics, and learn from your notes or corrections.";
           } else {
             reply = "I am Vana, your personal offline Physics study mentor. Ask me any Physics question, or say quiz me on my weak topic.";
           }
         }
-        if (!reply && /\b(quiz me|test me|weak topic)\b/.test(qLow)) {
+        if (!reply && /\b(quiz me|test me|weak topic)\b/.test(qCleanLow)) {
           this.startWeakTopicQuiz();
           return;
         }
-        if (!reply && /\b(simpler|repeat|again|did not understand|didn't understand|confused)\b/.test(qLow) && this.lastSubject) {
+        if (!reply && /\b(simpler|repeat|again|did not understand|didn't understand|confused)\b/.test(qCleanLow) && this.lastSubject) {
           this.markWeakTopic(this.lastSubject);
         }
         if (!reply) reply = this.handleMistakeCorrection(question);
-        if (!reply) reply = trySolvePhysicsNumerical(question);
-        if (!reply) reply = trySolveGeneralMath(question);
+        if (!reply) reply = trySolvePhysicsNumerical(cleanedQuestion);
+        if (!reply) reply = trySolveGeneralMath(cleanedQuestion);
 
-        const resolvedQ = (this.recentTurns.length && qLow.split(/\s+/).length <= 7 && /\b(it|that|this|simpler|analogy|more|why|explain it)\b/.test(qLow))
-          ? `${question} (Context topic: ${this.lastSubject || this.recentTurns[this.recentTurns.length - 1].subject})`
-          : question;
+        // Connect directly to Vana's exact last spoken sentence when user interrupts or builds on it
+        const lastAnchor = (this.interruptedSnapshot && this.interruptedSnapshot.lastSentence)
+          || (this.recentTurns.length ? this.recentTurns[this.recentTurns.length - 1].a.split(/(?<=[.!?])\s+/).slice(-1)[0] : "");
+        const wantsBuildOn = wasInterruptedFollowup || Boolean(this.interruptedSnapshot) || (
+          this.recentTurns.length > 0 && qCleanLow.split(/\s+/).length <= 10 &&
+          /\b(it|that|this|those|them|simpler|analogy|more|why|how|next|also|and|then|part|step|elaborate|explain it)\b/.test(qCleanLow)
+        );
+        const resolvedQ = (wantsBuildOn && lastAnchor)
+          ? `Building on "${lastAnchor.slice(0, 140)}": ${cleanedQuestion} (Topic: ${this.lastSubject || "Physics"})`
+          : cleanedQuestion;
+        this.interruptedSnapshot = null;
 
         if (!reply && this.els.modeSelect.value === "esp32") {
           try {
