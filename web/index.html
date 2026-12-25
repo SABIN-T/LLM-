@@ -415,6 +415,12 @@
         <rect x="6" y="6" width="12" height="12" rx="2.5"></rect>
       </svg>
     </button>
+    <button id="typeBtn" class="dock-btn" aria-label="Type a question" title="Type a question">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="2" y="5" width="20" height="14" rx="2.5"></rect>
+        <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"></path>
+      </svg>
+    </button>
   </div>
 
   <div id="drawerBackdrop" class="drawer-backdrop"></div>
@@ -2133,7 +2139,7 @@
         rec.lang = navigator.language && navigator.language.startsWith("en") ? navigator.language : "en-IN";
         rec.interimResults = true;
         rec.maxAlternatives = 3;
-        rec.continuous = true;
+        rec.continuous = false;
 
         let committed = false;
         let gotAnyResult = false;
@@ -2145,6 +2151,7 @@
           this.interimBuffer = "";
           if (!combined) return;
           committed = true;
+          this.noSpeechStreak = 0;
           this.isListening = false;
           try { rec.stop(); } catch (_) {}
           this.app.setUserSubtitle(combined, false);
@@ -2157,9 +2164,17 @@
           this.app.orb.setState("listening");
           this.app.setUserSubtitle("Listening...", true);
         };
+        rec.onspeechstart = () => {
+          if (this.recognition !== rec) return;
+          this.noSpeechStreak = 0;
+          if (!this.finalBuffer && !this.interimBuffer) {
+            this.app.setUserSubtitle("Hearing you...", true);
+          }
+        };
         rec.onresult = (ev) => {
           if (this.recognition !== rec) return;
           gotAnyResult = true;
+          this.noSpeechStreak = 0;
           let finals = "";
           let interims = "";
           for (let i = 0; i < ev.results.length; i++) {
@@ -2175,9 +2190,9 @@
           const live = `${this.finalBuffer} ${this.interimBuffer}`.trim();
           if (live) {
             this.app.setUserSubtitle(live, Boolean(this.interimBuffer));
-            // Smart silence debounce: wait 900ms after final speech (1350ms if still interim)
+            // Smart silence debounce: commit swiftly after final speech (or 1200ms after interim)
             this.clearSilenceTimer();
-            const waitMs = this.interimBuffer ? 1350 : 900;
+            const waitMs = this.interimBuffer ? 1200 : 650;
             this.silenceTimer = setTimeout(commitTranscript, waitMs);
           }
         };
@@ -2188,10 +2203,17 @@
           if (ev.error === "not-allowed" || ev.error === "service-not-allowed" || ev.error === "audio-capture" || ev.error === "network") {
             this.app.showFallbackInput();
             this.app.setDrawerStatus(`Voice input error (${ev.error}). Open via http://localhost:8000 or type below.`);
-            this.app.setVanaSubtitle(`Mic error (${ev.error}) — you can type your question below.`);
+            this.app.setVanaSubtitle(`Mic error (${ev.error}) — check your Chrome mic permission or type below.`);
             this.app.orb.setState("idle");
-          } else if (ev.error === "no-speech" && this.app.duplexEnabled && this.app.sessionActive && !this.isSpeaking) {
-            setTimeout(() => { if (this.recognition === rec && this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 350);
+          } else if (ev.error === "no-speech") {
+            this.noSpeechStreak = (this.noSpeechStreak || 0) + 1;
+            if (this.noSpeechStreak >= 2) {
+              this.app.showFallbackInput();
+              this.app.setVanaSubtitle("No speech detected — check your Windows/Chrome microphone or type below.");
+            }
+            if (this.app.duplexEnabled && this.app.sessionActive && !this.isSpeaking) {
+              setTimeout(() => { if (this.recognition === rec && this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 350);
+            }
           } else if (this.app.duplexEnabled && this.app.sessionActive && !this.isSpeaking) {
             setTimeout(() => { if (this.recognition === rec && this.app.sessionActive && !this.isSpeaking) this.startListening(); }, 450);
           } else {
@@ -2306,6 +2328,7 @@
           orbHit: document.getElementById("orbHitBtn"),
           duplexBtn: document.getElementById("duplexBtn"),
           stopBtn: document.getElementById("stopBtn"),
+          typeBtn: document.getElementById("typeBtn"),
           settingsBtn: document.getElementById("settingsBtn"),
           closeDrawerBtn: document.getElementById("closeDrawerBtn"),
           drawer: document.getElementById("settingsDrawer"),
@@ -2870,6 +2893,14 @@
         this.els.stopBtn.addEventListener("click", () => {
           this.triggerBargeIn(false);
         });
+        if (this.els.typeBtn) {
+          this.els.typeBtn.addEventListener("click", () => {
+            this.els.fallbackPill.classList.toggle("show");
+            if (this.els.fallbackPill.classList.contains("show")) {
+              this.els.fallbackInput.focus();
+            }
+          });
+        }
 
         this.els.settingsBtn.addEventListener("click", () => this.openDrawer(true));
         this.els.closeDrawerBtn.addEventListener("click", () => this.openDrawer(false));
