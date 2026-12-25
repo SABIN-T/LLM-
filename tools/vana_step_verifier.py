@@ -45,8 +45,10 @@ def phase1_dataset_gate() -> Tuple[bool, str]:
         return False, "Missing one of train.jsonl / val.jsonl / pretrain_physics.txt / colab_physics_data.zip"
 
     from clean_and_enrich_vana_data import is_garbled_text
+    sys.path.insert(0, str(ROOT / "tools"))
+    from vana_curator_filters import gopher_repetition_check, nemo_curator_heuristic_check
 
-    total = garbled = think_ok = vana_ok = refusals = 0
+    total = garbled = think_ok = vana_ok = refusals = dt_nemo_bad = 0
     with train_p.open(encoding="utf-8") as f:
         for line in f:
             if not line.strip():
@@ -64,14 +66,21 @@ def phase1_dataset_gate() -> Tuple[bool, str]:
                 refusals += 1
             elif is_garbled_text(sp):
                 garbled += 1
+            else:
+                ok_n, _ = nemo_curator_heuristic_check(sp)
+                ok_r, _ = gopher_repetition_check(sp)
+                if not (ok_n and ok_r):
+                    dt_nemo_bad += 1
 
     with zipfile.ZipFile(zip_p, "r") as zf:
         bad = zf.testzip()
     ref_pct = 100.0 * refusals / max(1, total)
-    ok = (garbled == 0) and (think_ok == total) and (vana_ok == total) and (bad is None) and (ref_pct <= 4.5)
+    dt_bad_pct = 100.0 * dt_nemo_bad / max(1, total)
+    ok = (garbled == 0) and (think_ok == total) and (vana_ok == total) and (bad is None) and (ref_pct <= 4.5) and (dt_bad_pct <= 1.0)
     msg = (
-        f"train={total:,} rows | garbled={garbled} | think={100*think_ok/max(1,total):.1f}% | "
-        f"persona={100*vana_ok/max(1,total):.1f}% | refusals={ref_pct:.1f}% | zip={zip_p.stat().st_size/1e6:.2f}MB (CRC={'OK' if bad is None else bad})"
+        f"train={total:,} rows | garbled={garbled} | dt+nemo_flags={dt_nemo_bad} ({dt_bad_pct:.2f}%) | "
+        f"think={100*think_ok/max(1,total):.1f}% | persona={100*vana_ok/max(1,total):.1f}% | "
+        f"refusals={ref_pct:.1f}% | zip={zip_p.stat().st_size/1e6:.2f}MB (CRC={'OK' if bad is None else bad})"
     )
     return ok, msg
 

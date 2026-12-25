@@ -26,8 +26,10 @@ from typing import Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
+sys.path.insert(0, str(ROOT.parent))
 sys.path.insert(0, str(ROOT))
 from clean_and_enrich_vana_data import LEVEL_PREFIXES, is_garbled_text
+from vana_curator_filters import MinHashLSHDeduplicator, full_datatrove_nemo_filter
 
 GOLD_SOURCES = {
     "CORE_PHYSICS_POLISH_V1",
@@ -116,8 +118,15 @@ def fuzzy_fingerprint(text: str) -> str:
 
 
 def is_low_quality_row(prompt: str, spoken: str, source: str) -> Tuple[bool, str]:
-    """Return (should_drop, reason) using Phi / LIMA / LearnLM quality gates."""
+    """Return (should_drop, reason) using Phi / LIMA / LearnLM + DataTrove + NeMo Curator gates."""
     if source in GOLD_SOURCES:
+        from vana_curator_filters import gopher_repetition_check, nemo_curator_heuristic_check
+        ok_n, r_n = nemo_curator_heuristic_check(spoken)
+        if not ok_n:
+            return True, f"gold_{r_n}"
+        ok_r, r_r = gopher_repetition_check(spoken)
+        if not ok_r:
+            return True, f"gold_{r_r}"
         return False, "gold"
     if not spoken or len(spoken) < 55 or len(spoken) > 700:
         return True, "bad_length"
@@ -127,6 +136,9 @@ def is_low_quality_row(prompt: str, spoken: str, source: str) -> Tuple[bool, str
         return True, "pdf_citation_or_ocr"
     if BROKEN_START_RE.match(spoken):
         return True, "broken_fragment_start"
+    ok_dt, dt_reason = full_datatrove_nemo_filter(spoken, min_words=10)
+    if not ok_dt:
+        return True, dt_reason
     # Drop meaningless stub answers like "the relation is i = 5/30"
     if re.search(r"\bthe relation is\s+[a-z]\s*=\s*[\d/\.\-\+\s]+$", spoken, re.I):
         return True, "stub_formula"
@@ -173,6 +185,8 @@ def curate_split(rows: List[dict], rng: random.Random, max_refusal_ratio: float 
     regular_kept: List[dict] = []
     refusals_kept: List[dict] = []
     seen_fp = set()
+    seen_gold_exact = set()
+    lsh = MinHashLSHDeduplicator()
 
     for r in rows:
         prompt = r.get("prompt", "")
@@ -201,7 +215,7 @@ def curate_split(rows: List[dict], rng: random.Random, max_refusal_ratio: float 
 
         elevated = elevate_to_teacher_tone(spoken, prompt, src, rng)
         fp = fuzzy_fingerprint(prompt.split("<|q|>")[-1] + " " + elevated)
-        if src not in GOLD_SOURCES and fp in seen_fp:
+        if src not in GOLD_SOURCES and (fp in seen_fp or lsh.is_duplicate_and_add(elevated)):
             stats["drop_near_duplicate"] += 1
             continue
         seen_fp.add(fp)
@@ -210,7 +224,10 @@ def curate_split(rows: List[dict], rng: random.Random, max_refusal_ratio: float 
         clean_row["prompt"] = prompt
         clean_row["answer"] = f"{think}\n{elevated}"
         if src in GOLD_SOURCES:
-            gold_kept.append(clean_row)
+            gkey = hashlib.md5((prompt + elevated).encode("utf-8", errors="ignore")).hexdigest()
+            if gkey not in seen_gold_exact:
+                seen_gold_exact.add(gkey)
+                gold_kept.append(clean_row)
         else:
             regular_kept.append(clean_row)
 

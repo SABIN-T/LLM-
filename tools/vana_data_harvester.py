@@ -41,6 +41,7 @@ ROOT = Path(__file__).resolve().parent.parent
 TRAIN_DIR = ROOT / "tools" / "llm_train"
 DATA_DIR = TRAIN_DIR / "data"
 
+sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(TRAIN_DIR))
 from clean_and_enrich_vana_data import LEVEL_PREFIXES, is_garbled_text
 from curate_phi_learnlm_dataset import (
@@ -50,6 +51,7 @@ from curate_phi_learnlm_dataset import (
     fuzzy_fingerprint,
     spokenize_math,
 )
+from vana_curator_filters import MinHashLSHDeduplicator, full_datatrove_nemo_filter
 
 DRIVE_ZIP_ID = "1qFd2nuYz5YNjxcDiTr7XMbiFla9UxuDR"
 DRIVE_SL_ID = "1xprncpVYVN3KVqeS1aHuXbGQY258WGRv"
@@ -164,6 +166,7 @@ def text_to_teacher_rows(
     qa_rows: List[Dict[str, str]] = []
     pre_lines: List[str] = []
     seen = set()
+    lsh = MinHashLSHDeduplicator()
 
     for rp in paras:
         p = re.sub(r"\s+", " ", rp).strip()
@@ -172,12 +175,15 @@ def text_to_teacher_rows(
             continue
         if is_garbled_text(p) or BAD_CITATION_RE.search(p) or BROKEN_START_RE.match(p):
             continue
+        ok_dt, _ = full_datatrove_nemo_filter(p, min_words=12)
+        if not ok_dt:
+            continue
         alpha_ratio = sum(c.isalpha() or c.isspace() for c in p) / max(1, len(p))
         if alpha_ratio < 0.80 or p[-1] not in ".!?":
             continue
 
         fp = fuzzy_fingerprint(p)
-        if fp in seen:
+        if fp in seen or lsh.is_duplicate_and_add(p):
             continue
         seen.add(fp)
         pre_lines.append(p)
