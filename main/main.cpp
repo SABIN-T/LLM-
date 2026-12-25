@@ -73,7 +73,7 @@ static bool                 g_i2s_ready   = false;
 static volatile bool        g_barge_in_abort  = false;
 static volatile bool        g_duplex_barge_in = true;
 static std::string          g_study_level     = "degree";
-static std::string          g_persona_prefix  = "You are a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.";
+static std::string          g_persona_prefix  = "You are Vana, a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.";
 
 static void pin_active_persona_prompt() {
     if (g_llm) {
@@ -90,15 +90,15 @@ static void trigger_barge_in_interrupt() {
 
 static std::string format_persona_prefix(const std::string& level) {
     if (level == "student") {
-        return "You are a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Student.";
+        return "You are Vana, a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Student.";
     }
     if (level == "phd") {
-        return "You are a wise and rigorous Physics study mentor. Speak clearly and naturally without markdown. Level: PhD.";
+        return "You are Vana, a wise and rigorous Physics study mentor. Speak clearly and naturally without markdown. Level: PhD.";
     }
     if (level == "professor") {
-        return "You are a wise and authoritative Physics professor. Speak clearly and naturally without markdown. Level: Professor.";
+        return "You are Vana, a wise and authoritative Physics professor. Speak clearly and naturally without markdown. Level: Professor.";
     }
-    return "You are a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.";
+    return "You are Vana, a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.";
 }
 
 static VoicePersonaId map_voice_persona(const std::string& name) {

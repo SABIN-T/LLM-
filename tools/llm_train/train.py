@@ -146,8 +146,8 @@ def main() -> None:
 
     train_ds = GroundedQaDataset(args.train_data, tokenizer, cfg.max_seq_len)
     val_ds = GroundedQaDataset(args.val_data, tokenizer, cfg.max_seq_len)
-    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=True)
-    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False)
+    train_loader = DataLoader(train_ds, batch_size=args.batch_size, shuffle=True, drop_last=True, num_workers=2 if device.type == "cuda" else 0, pin_memory=(device.type == "cuda"))
+    val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=2 if device.type == "cuda" else 0, pin_memory=(device.type == "cuda"))
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay, betas=(0.9, 0.95))
     total_steps = args.epochs * len(train_loader)

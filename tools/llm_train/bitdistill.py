@@ -30,20 +30,25 @@ from model import PRESETS, TinyLlama, TinyLlamaConfig, apply_nougat_anti_rep_per
 
 
 def kl_logits_loss(student_logits: torch.Tensor, teacher_logits: torch.Tensor, temp: float = 2.0) -> torch.Tensor:
-    """BitDistill Eq. (8)-(9): temperature-scaled KL divergence over vocab logits."""
-    p_t = F.softmax(teacher_logits / temp, dim=-1)
-    log_p_s = F.log_softmax(student_logits / temp, dim=-1)
+    """BitDistill Eq. (8)-(9): temperature-scaled KL divergence over vocab logits (FP32-safe under AMP)."""
+    p_t = F.softmax(teacher_logits.float() / temp, dim=-1)
+    log_p_s = F.log_softmax(student_logits.float() / temp, dim=-1)
     return F.kl_div(log_p_s, p_t, reduction="batchmean") * (temp * temp)
 
 
 def attention_relation_loss(
     student_rels: List[torch.Tensor], teacher_rels: List[torch.Tensor]
 ) -> torch.Tensor:
-    """BitDistill / MiniLM Eq. (11)-(12): KL over Q-Q^T, K-K^T, V-V^T relational maps."""
-    total = torch.zeros((), device=student_rels[0].device, dtype=student_rels[0].dtype)
+    """BitDistill / MiniLM Eq. (11)-(12): KL over Q-Q^T, K-K^T, V-V^T relational maps (FP32-safe under AMP)."""
+    total = torch.zeros((), device=student_rels[0].device, dtype=torch.float32)
     for r_s, r_t in zip(student_rels, teacher_rels):
-        log_rs = r_s.clamp(min=1e-7).log()
-        rt = r_t.clamp(min=1e-7)
+        rs_f = r_s.float()
+        rt_f = r_t.float()
+        if rs_f.shape != rt_f.shape:
+            rs_f = rs_f.mean(dim=1)
+            rt_f = rt_f.mean(dim=1)
+        log_rs = rs_f.clamp(min=1e-7).log()
+        rt = rt_f.clamp(min=1e-7)
         total = total + F.kl_div(log_rs, rt, reduction="batchmean")
     return total / float(len(student_rels))
 
@@ -78,8 +83,12 @@ def build_student_from_teacher(
         student_cfg.quant_mode = quant_mode
 
     student = TinyLlama(student_cfg)
-    # Non-strict load initializes matching weights (embeddings, attention, norms); new SubLN/pool_w start at 1.0
-    load_sd = {k: v for k, v in teacher_sd.items() if k in student.state_dict() and student.state_dict()[k].shape == v.shape}
+    # Non-strict load initializes matching weights (embeddings, attention, norms); move to CPU cleanly for device safety
+    load_sd = {
+        k: v.detach().cpu()
+        for k, v in teacher_sd.items()
+        if k in student.state_dict() and student.state_dict()[k].shape == v.shape
+    }
     student.load_state_dict(load_sd, strict=False)
 
     # Dense teacher -> Sparse MoE student: upcycle FFN slices with tiny symmetry-breaking noise
@@ -93,12 +102,16 @@ def build_student_from_teacher(
                 if tw1 is None or tw3 is None or tw2 is None:
                     continue
                 for e, exp in enumerate(student.layers[l].ffn.experts):
-                    # Staggered slice wrap so experts diversify cleanly across hidden dims
+                    # Staggered slice wrap so experts diversify cleanly across hidden dims (strict device/dtype match!)
                     if tw1.size(0) >= eh:
-                        start = ((e * eh) // 2) % max(1, tw1.size(0) - eh + 1)
-                        exp.w1.weight.copy_(tw1[start : start + eh] + 1e-3 * torch.randn_like(exp.w1.weight))
-                        exp.w3.weight.copy_(tw3[start : start + eh] + 1e-3 * torch.randn_like(exp.w3.weight))
-                        exp.w2.weight.copy_(tw2[:, start : start + eh] + 1e-3 * torch.randn_like(exp.w2.weight))
+                        dev, dt = exp.w1.weight.device, exp.w1.weight.dtype
+                        t1 = tw1.detach().to(device=dev, dtype=dt)
+                        t3 = tw3.detach().to(device=dev, dtype=dt)
+                        t2 = tw2.detach().to(device=dev, dtype=dt)
+                        start = ((e * eh) // 2) % max(1, t1.size(0) - eh + 1)
+                        exp.w1.weight.copy_(t1[start : start + eh] + 1e-3 * torch.randn_like(exp.w1.weight))
+                        exp.w3.weight.copy_(t3[start : start + eh] + 1e-3 * torch.randn_like(exp.w3.weight))
+                        exp.w2.weight.copy_(t2[:, start : start + eh] + 1e-3 * torch.randn_like(exp.w2.weight))
     return student
 
 
@@ -220,7 +233,7 @@ def main() -> None:
 
     tok = Tokenizer.from_file(str(args.tokenizer))
     ds = JsonlDistillDataset(args.train_data, tok, student.cfg.max_seq_len)
-    loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True)
+    loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True, num_workers=2 if device.type == "cuda" else 0, pin_memory=(device.type == "cuda"))
 
     opt = torch.optim.AdamW(student.parameters(), lr=args.lr, weight_decay=0.02, betas=(0.9, 0.95))
     total_steps = max(1, args.epochs * len(loader))

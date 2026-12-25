@@ -404,6 +404,11 @@ size_t voice_tts_normalize_spoken_math(const char* in_text, char* out_buf, size_
             }
             continue;
         }
+        if (strncmp(in_text + i, "^dag", 4) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, " dagger");
+            i += 4;
+            continue;
+        }
         if (strncmp(in_text + i, "^2", 2) == 0) {
             pos = append_spoken_str(out_buf, pos, out_cap, " squared");
             i += 2;
@@ -412,6 +417,51 @@ size_t voice_tts_normalize_spoken_math(const char* in_text, char* out_buf, size_
         if (strncmp(in_text + i, "^3", 2) == 0) {
             pos = append_spoken_str(out_buf, pos, out_cap, " cubed");
             i += 2;
+            continue;
+        }
+        if (strncmp(in_text + i, "sqrt(", 5) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "square root of ");
+            i += 5;
+            continue;
+        }
+        if (strncmp(in_text + i, "sin(", 4) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "sine of ");
+            i += 4;
+            continue;
+        }
+        if (strncmp(in_text + i, "cos(", 4) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "cosine of ");
+            i += 4;
+            continue;
+        }
+        if (strncmp(in_text + i, "tan(", 4) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "tangent of ");
+            i += 4;
+            continue;
+        }
+        if (strncmp(in_text + i, "ln(", 3) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "natural log of ");
+            i += 3;
+            continue;
+        }
+        if (strncmp(in_text + i, "exp(", 4) == 0) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "exponential of ");
+            i += 4;
+            continue;
+        }
+        if (strncmp(in_text + i, "m/s", 3) == 0 && !isalnum((unsigned char)in_text[i + 3])) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "meters per second");
+            i += 3;
+            continue;
+        }
+        if (strncmp(in_text + i, "MeV", 3) == 0 && !isalnum((unsigned char)in_text[i + 3])) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "mega electron volts");
+            i += 3;
+            continue;
+        }
+        if (strncmp(in_text + i, "1/2", 3) == 0 && !isalnum((unsigned char)in_text[i + 3])) {
+            pos = append_spoken_str(out_buf, pos, out_cap, "one half");
+            i += 3;
             continue;
         }
         if (strncmp(in_text + i, "hbar", 4) == 0 &&
@@ -449,6 +499,7 @@ size_t voice_tts_normalize_spoken_math(const char* in_text, char* out_buf, size_
             continue;
         }
         const char ch = in_text[i];
+        if (ch == '~') { pos = append_spoken_str(out_buf, pos, out_cap, " approximately "); ++i; continue; }
         if (ch == '=') { pos = append_spoken_str(out_buf, pos, out_cap, " equals "); ++i; continue; }
         if (ch == '/') { pos = append_spoken_str(out_buf, pos, out_cap, " over "); ++i; continue; }
         if (ch == '*') {
@@ -458,12 +509,16 @@ size_t voice_tts_normalize_spoken_math(const char* in_text, char* out_buf, size_
             continue;
         }
         if (ch == '+') { pos = append_spoken_str(out_buf, pos, out_cap, " plus "); ++i; continue; }
-        if (ch == '-' && i + 1 < n && isdigit((unsigned char)in_text[i + 1])) {
+        if (ch == '-' && i + 1 < n && (isdigit((unsigned char)in_text[i + 1]) || in_text[i + 1] == ' ')) {
             pos = append_spoken_str(out_buf, pos, out_cap, " minus ");
             ++i;
             continue;
         }
-        if (ch == '`' || ch == '#') { ++i; continue; }
+        if (ch == '`' || ch == '#' || ch == '|' || ch == '(' || ch == ')') {
+            pos = append_spoken_str(out_buf, pos, out_cap, " ");
+            ++i;
+            continue;
+        }
         if (ch == '_') { pos = append_spoken_str(out_buf, pos, out_cap, " "); ++i; continue; }
         if (ch == '\r' || ch == '\n') { pos = append_spoken_str(out_buf, pos, out_cap, " "); ++i; continue; }
         if (ch == ' ' && (pos == 0 || out_buf[pos - 1] == ' ')) { ++i; continue; }

@@ -43,11 +43,33 @@ LEVEL_DISPLAY = {
 }
 
 ROLE_PROMPTS = {
-    "student": "You are a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Student.",
-    "degree": "You are a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.",
-    "phd": "You are a wise and rigorous Physics study mentor. Speak clearly and naturally without markdown. Level: PhD.",
-    "professor": "You are a wise and authoritative Physics professor. Speak clearly and naturally without markdown. Level: Professor.",
+    "student": "You are Vana, a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Student.",
+    "degree": "You are Vana, a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.",
+    "phd": "You are Vana, a wise and rigorous Physics study mentor. Speak clearly and naturally without markdown. Level: PhD.",
+    "professor": "You are Vana, a wise and authoritative Physics professor. Speak clearly and naturally without markdown. Level: Professor.",
 }
+
+SOCRATIC_QUESTIONS = [
+    "Vana, give me a clear intuition or analogy for {topic}.",
+    "Hey Vana, quiz me quickly on {topic} and explain the key point.",
+    "Vana, walk me step by step through why {topic} matters in Physics.",
+    "Can you connect {topic} to the core principle I should remember for exams?",
+]
+
+VANA_IDENTITY_QA = [
+    (
+        "Who are you?",
+        "I am Vana, your personal offline Physics study mentor. Ask me anything from your notes, interrupt anytime, or ask me to quiz your weak topics.",
+    ),
+    (
+        "Hey Vana, how can you help me study?",
+        "I am Vana. I can explain Physics concepts at Student, Degree, PhD, or Professor level, walk through formulas aloud, and quiz you on topics you want to revise.",
+    ),
+    (
+        "What is your name?",
+        "My name is Vana, your personal talking study assistant.",
+    ),
+]
 
 INTERRUPT_QUESTIONS = [
     "Wait, hold on, explain {topic} more simply.",
@@ -236,7 +258,7 @@ def build_spoken_rows(pool: List[Tuple[str, str, str]], target_count: int, seed:
         role = ROLE_PROMPTS[lvl]
         topic = extract_topic_phrase(fact, subj)
 
-        mode_idx = i % 3
+        mode_idx = i % 4
         if mode_idx == 0:
             q_tpl = ROLE_QUESTIONS[rng.randrange(len(ROLE_QUESTIONS))]
             style = "spoken_role"
@@ -245,10 +267,14 @@ def build_spoken_rows(pool: List[Tuple[str, str, str]], target_count: int, seed:
             q_tpl = INTERRUPT_QUESTIONS[rng.randrange(len(INTERRUPT_QUESTIONS))]
             style = "barge_in_pivot"
             think_step = "2. Acknowledge the interruption smoothly and pivot to the clearest grounded explanation."
-        else:
+        elif mode_idx == 2:
             q_tpl = PAUSE_FOLLOWUPS[rng.randrange(len(PAUSE_FOLLOWUPS))]
             style = "pause_summary"
             think_step = "2. Respect the student pause and deliver a concise spoken revision takeaway."
+        else:
+            q_tpl = SOCRATIC_QUESTIONS[rng.randrange(len(SOCRATIC_QUESTIONS))]
+            style = "socratic_generative"
+            think_step = "2. Build an intuitive, Socratic spoken explanation grounded in the retrieved Physics fact."
 
         q = q_tpl.format(topic=topic)
         opener = OPENERS_BY_LEVEL[lvl][rng.randrange(len(OPENERS_BY_LEVEL[lvl]))]
@@ -310,6 +336,27 @@ def build_spoken_rows(pool: List[Tuple[str, str, str]], target_count: int, seed:
                 "source": SOURCE_TAG,
             }
         )
+
+    # Vana identity turns (compact, natural spoken identity across all 4 tiers)
+    for lvl in levels:
+        role = ROLE_PROMPTS[lvl]
+        for iq, ia in VANA_IDENTITY_QA:
+            rows.append(
+                {
+                    "prompt": f"{role}\n<|facts|>\n- Assistant name: Vana, personal offline Physics study mentor.\n<|q|>{iq}\n<|a|>",
+                    "answer": (
+                        "<think>\n"
+                        f"1. Persona=Vana ({LEVEL_DISPLAY[lvl]}), turn_mode=identity.\n"
+                        "2. Answer warmly and concisely as Vana.\n"
+                        "</think>\n"
+                        + ia
+                    ),
+                    "grounded": True,
+                    "level": lvl,
+                    "subject": "Vana Identity",
+                    "source": SOURCE_TAG,
+                }
+            )
 
     rng.shuffle(rows)
     return rows
@@ -384,8 +431,8 @@ def main() -> None:
     pool = collect_local_fact_pool(base_train, extra_facts)
     print(f"Collected {len(pool):,} unique clean local Physics facts (ZERO outside data).")
 
-    aug_train = build_spoken_rows(pool, target_count=3600, seed=202601)
-    aug_val = build_spoken_rows(pool, target_count=240, seed=202602)
+    aug_train = build_spoken_rows(pool, target_count=4800, seed=202601)
+    aug_val = build_spoken_rows(pool, target_count=320, seed=202602)
 
     all_train = base_train + aug_train
     all_val = base_val + aug_val

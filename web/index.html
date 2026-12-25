@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Physics Voice Mentor</title>
+  <title>Vana</title>
   <style>
     :root {
       --bg-0: #040710;
@@ -244,6 +244,18 @@
       font-weight: 600;
       letter-spacing: 0.04em;
     }
+    .action-btn {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 12px;
+      border: 1px solid var(--glass-border);
+      background: rgba(93, 124, 255, 0.16);
+      color: var(--ink);
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.2s ease, border-color 0.2s ease;
+    }
+    .action-btn:hover { background: rgba(93, 124, 255, 0.28); border-color: rgba(136, 240, 255, 0.45); }
     .icon-x {
       width: 34px;
       height: 34px;
@@ -348,7 +360,7 @@
   <div id="drawerBackdrop" class="drawer-backdrop"></div>
   <aside id="settingsDrawer" class="drawer" aria-hidden="true">
     <div class="drawer-head">
-      <h2>Assistant Settings</h2>
+      <h2>Vana Settings</h2>
       <button id="closeDrawerBtn" class="icon-x" aria-label="Close settings">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
           <path d="M18 6 6 18M6 6l12 12"></path>
@@ -406,6 +418,14 @@
     <div class="sep"></div>
 
     <div class="field">
+      <label>Self-Learning & Revision</label>
+      <button id="quizWeakBtn" class="action-btn" type="button">Quiz My Weak Topic</button>
+      <button id="exportSelfLearnBtn" class="action-btn" type="button">Export Self-Learn Data (.jsonl)</button>
+    </div>
+
+    <div class="sep"></div>
+
+    <div class="field">
       <label for="modeSelect">Engine Mode</label>
       <select id="modeSelect">
         <option value="browser" selected>Browser Offline</option>
@@ -432,10 +452,10 @@
     const SEED_PHYSICS_FACTS = [{"id": "euler_lagrange_eq", "subject": "Classical Mechanics", "text": "L = T - V. Action S = integral(L dt) is stationary: (d/dt)(dL/dq_dot_i) - dL/dq_i = 0. Holds for holonomic constraints with generalized coordinates q_i; invariant under point transformations q_i -> Q_i(q,t)."}, {"id": "special_relativity_lorentz", "subject": "Astrophysics & Relativity", "text": "c = 2.99792458e8 m/s. Lorentz factor gamma = 1/sqrt(1 - v^2/c^2). Boost along x: x' = gamma*(x - v*t), t' = gamma*(t - v*x/c^2). Invariant interval ds^2 = c^2*dt^2 - dx^2 - dy^2 - dz^2 = c^2*dtau^2; time dilation dt = gamma*dtau."}, {"id": "schrodinger_unitary_evolution", "subject": "Quantum Mechanics", "text": "i*hbar*d|psi>/dt = H|psi>; static H gives |psi(t)> = exp(-i*H*t/hbar)|psi(0)>. A balanced two-state (|1>+|2>)/sqrt(2) hits orthogonality at T = pi*hbar/|E_2-E_1|, matching the Mandelstam-Tamm bound T >= pi*hbar/(2*Delta_E)."}, {"id": "hydrogen_fine_hyperfine", "subject": "Atomic Physics", "text": "Hydrogen E_n = -13.606 eV/n^2, a_0 = 0.529 A, alpha ~ 1/137.036. Fine structure (p^4, L.S, Darwin) gives E_{n,j} = E_n*[1 + (alpha^2/n)*(1/(j+1/2) - 3/(4*n))], lifting 2P_{3/2}-2P_{1/2} by 10.95 GHz; 21 cm hyperfine F=1->0 is 1420.4 MHz."}, {"id": "rovibrational_ir_raman", "subject": "Molecular Physics", "text": "Diatomic E_{v,J} = hbar*omega*(v+1/2) - x_e*hbar*omega*(v+1/2)^2 + B_e*J(J+1), B_e = hbar^2/(2*I). IR requires nonzero dipole derivative and Delta_J = +/-1 (P, R branches); Raman needs polarizability change and Delta_J = 0, +/-2 (Q, O, S)."}, {"id": "maxwell_equations_vacuum_and_c", "subject": "Electromagnetic Theory", "text": "div E = rho/epsilon_0, div B = 0, curl E = -dB/dt, curl B = mu_0*J + mu_0*epsilon_0*dE/dt. Vacuum wave speed c = 1/sqrt(mu_0*epsilon_0) = 2.998e8 m/s; impedance Z_0 = sqrt(mu_0/epsilon_0) = 376.7 Ohm."}, {"id": "optics_interference_diffraction_polarization", "subject": "Optics", "text": "Two-slit maxima d*sin(theta) = m*lambda; single-slit minima a*sin(theta) = m*lambda; Rayleigh limit theta_min = 1.22*lambda/D. Malus law I = I_0*cos^2(theta); Brewster tan(theta_B) = n_2/n_1."}, {"id": "network_theorems_and_opamp", "subject": "Electronics", "text": "Thevenin V_th = V_oc, R_th = V_oc/I_sc; max DC power at R_L = R_th. Ideal op-amp (v_+ = v_-, i_in = 0): inverting A_v = -R_f/R_1, non-inverting 1 + R_f/R_1, diode log/antilog via I = I_s*(exp(V/(eta*V_T)) - 1)."}, {"id": "thermodynamic_laws_carnot", "subject": "Thermodynamics", "text": "First Law: dU = deltaQ - deltaW = TdS - PdV. Carnot efficiency: eta_C = 1 - T_C/T_H; Clausius inequality: integral(deltaQ/T) <= 0. Third Law: S(T->0) -> const (0 for non-degenerate ground state), C_V(T->0) -> 0."}, {"id": "statistical_ensembles", "subject": "Statistical Mechanics", "text": "Microcanonical: S = k_B*ln(Omega), k_B = 1.380649e-23 J/K. Canonical: Z = Tr(exp(-beta*H)), beta = 1/(k_B*T), F = -k_B*T*ln(Z). Grand canonical: Xi = Tr(exp(-beta*(H - mu*N))), Omega_G = -k_B*T*ln(Xi) = -P*V."}, {"id": "bravais_reciprocal_bragg", "subject": "Solid State Physics", "text": "Reciprocal basis: b_i . a_j = 2*pi*delta_ij, b_1 = 2*pi*(a_2 x a_3)/(a_1 . (a_2 x a_3)). Laue: Delta_k = G; Bragg: 2*d_hkl*sin(theta) = n*lambda. Structure factor S_G = sum_j f_j*exp(-i*G . r_j); BCC nonzero for h+k+l even."}, {"id": "eigenvalue_cayley_hamilton", "subject": "Mathematical Physics", "text": "For an n x n matrix A, eigenvalues satisfy det(A - lambda*I) = 0, with Tr(A) = sum(lambda_i) and det(A) = prod(lambda_i). Hermitian matrices (A^dagger = A) have real eigenvalues and orthogonal eigenvectors."}, {"id": "nuclear_semf_binding", "subject": "Nuclear and Particle Physics", "text": "Nuclear SEMF: B(A,Z) = a_v*A - a_s*A^(2/3) - a_c*Z*(Z-1)/A^(1/3) - a_a*(A-2Z)^2/A + delta(A,Z), with a_v=15.8, a_s=18.3, a_c=0.714, a_a=23.2, a_p=12.0 MeV; nuclear radius R = R_0*A^(1/3), R_0 approx 1.2 fm."}, {"id": "error_propagation_hypothesis", "subject": "Research Methodology", "text": "Error propagation (independent): sigma_f^2 = sum_i (partial f / partial x_i)^2 * sigma_{x_i}^2. Hypothesis tests: t = (X_bar - mu_0)/(s/sqrt(n)) (df = n-1) and Pearson chi^2 = sum (O_i - E_i)^2 / E_i."}, {"id": "dimensional_limiting_check", "subject": "Exam Strategy & Math Physics", "text": "Eliminate MCQ options by checking dimensions, parity, and limits (m->0, R->inf, hbar->0, theta->0). If an expression diverges or violates a known special case, discard it before computing."}, {"id": "taylor_composition_shortcut", "subject": "Math Physics", "text": "Expand composite functions by substituting inner Taylor series into outer ones instead of repeated differentiation: sin(sin x) = (x - x^3/6) - (x - x^3/6)^3/6 + O(x^5) = x - x^3/3 + O(x^5), so x^3 coeff is -1/3."}, {"id": "rc_displacement_current", "subject": "Electromagnetism", "text": "In a series RC circuit, displacement current inside the capacitor equals conduction current in the wire: I_d(t) = C*(dV_C/dt) = (V_0/R)*exp(-t/(R*C)). Never compute epsilon_0*dPhi_E/dt from missing plate geometry."}, {"id": "fermi_energy_dimension_scaling", "subject": "Solid State & StatMech", "text": "Fermi energy scales with number density n and dimension d as E_F ~ n^(2/d)/m. In 3D: E_F = (hbar^2/(2*m))*(3*pi^2*n)^(2/3) = 3.646e-19 * n^(2/3) eV (n in m^-3); in 2D: E_F ~ n; in 1D: E_F ~ n^2."}, {"id": "thermo_maxwell_mnemonic", "subject": "Thermodynamics & StatMech", "text": "From dU=TdS-PdV, dH=TdS+VdP, dF=-SdT-PdV, dG=-SdT+VdP, Maxwell relations follow from mixed second partials. Clausius-Clapeyron: dP/dT = L/(T*Delta V); for sublimation to ideal gas, Delta V ~ R*T/P."}, {"id": "hydrogen_series_wavelength_ratio", "subject": "Atomic & Molecular", "text": "Hydrogen transitions obey 1/lambda = R_inf*(1/n_f^2 - 1/n_i^2). Longest wavelength has n_i = n_f + 1: Lyman-alpha (2->1) gives 4/(3*R_inf); Balmer-alpha (3->2) gives 36/(5*R_inf), so lambda_L/lambda_B = 5/27."}, {"id": "circular_unpolarised_qwp_test", "subject": "Optics & EMT", "text": "A rotating linear polariser alone cannot separate circularly polarised from unpolarised light (both give constant I_0/2). Insert a quarter-wave plate first: circular becomes linear (I varies to 0), unpolarised stays I_0/2."}, {"id": "nuclear_q_value_electronics_trap", "subject": "Nuclear & Electronics", "text": "Nuclear Q = (M_i - M_f)*c^2 = K_f - K_i (use atomic masses for beta-minus, subtract 2*m_e for beta-plus). In op-amps, never assume V+ = V- if positive feedback or saturation breaks the linear active regime."}, {"id": "hamilton_equations", "subject": "Classical Mechanics", "text": "Canonical momentum p_i = dL/dq_dot_i; Hamiltonian H(q,p,t) = sum(p_i*q_dot_i) - L. Hamilton's equations: q_dot_i = dH/dp_i, p_dot_i = -dH/dq_i, dH/dt = -dL/dt. Conserved H = T + V when scleronomic and V independent of velocity."}, {"id": "four_vectors_energy_momentum", "subject": "Astrophysics & Relativity", "text": "4-velocity u^mu = gamma*(c, v), u^mu*u_mu = c^2. 4-momentum p^mu = m*u^mu = (E/c, p), where E = gamma*m*c^2, p = gamma*m*v, and rest energy E_0 = m*c^2. Invariant dispersion relation: E^2 = (p*c)^2 + (m*c^2)^2; photon m = 0 -> E = p*c."}, {"id": "commutator_uncertainty_relation", "subject": "Quantum Mechanics", "text": "[x_j, p_k] = i*hbar*delta_{jk} (hbar = 1.05457e-34 J*s) implies Robertson uncertainty Delta_A*Delta_B >= (1/2)|<[A,B]>|, giving Delta_x*Delta_p >= hbar/2 for Gaussians. Ehrenfest theorem: d<A>/dt = (i/hbar)<[H,A]> + <dA/dt>."}, {"id": "zeeman_stark_atomic_fields", "subject": "Atomic Physics", "text": "Weak Zeeman: Delta_E = g_J*mu_B*m_J*B (mu_B = 9.274e-24 J/T), g_J = 1 + [J(J+1)+S(S+1)-L(L+1)]/[2J(J+1)]. Paschen-Back shifts by (m_L+2*m_S)*mu_B*B. H(n=2) linear Stark is +/-3*e*a_0*E; H(1s) quadratic Stark is -9*pi*eps_0*a_0^3*E^2."}, {"id": "drude_ohm_conductivity", "subject": "Electromagnetic Theory", "text": "Drift velocity v_d = -e*E*tau/m, current density J = n*q*v_d = sigma*E, conductivity sigma = n*e^2*tau/m, resistance R = rho_r*l/A with rho_r = 1/sigma (m_e = 9.109e-31 kg, e = 1.602e-19 C)."}, {"id": "bjt_and_mosfet_equations", "subject": "Electronics", "text": "BJT active: I_C = beta*I_B, I_E = (beta+1)*I_B, alpha = beta/(beta+1). n-MOSFET triode: I_D = k_n*((V_GS - V_T)*V_DS - V_DS^2/2); saturation (V_DS >= V_GS - V_T): I_D = (k_n/2)*(V_GS - V_T)^2."}, {"id": "maxwell_relations_potentials", "subject": "Thermodynamics", "text": "Potentials: F=U-TS, H=U+PV, G=U+PV-TS, dG=-SdT+VdP+mu*dN. Maxwell relations: (dT/dV)_S=-(dP/dS)_V, (dT/dP)_S=(dV/dS)_P, (dS/dV)_T=(dP/dT)_V, (dS/dP)_T=-(dV/dT)_P. Gibbs-Duhem: SdT-VdP+Ndmu=0."}, {"id": "quantum_distributions_mb_be_fd", "subject": "Statistical Mechanics", "text": "Mean occupation n(E) = 1 / (exp(beta*(E - mu)) + a): a=0 (MB classical, E-mu >> k_B*T), a=-1 (BE bosons, mu <= E_0), a=+1 (FD fermions, mu(T=0)=E_F). Fermi energy 3D: E_F = (hbar^2/(2m))*(3*pi^2*n)^(2/3)."}, {"id": "bloch_bands_effective_mass", "subject": "Solid State Physics", "text": "Bloch theorem for V(r+R)=V(r): psi_nk(r) = exp(i*k.r)*u_nk(r), u_nk(r+R)=u_nk(r). Group velocity v_g = (1/hbar)*grad_k(E_n(k)). Effective mass tensor: (1/m*)_ij = (1/hbar^2)*(d^2 E_n / (dk_i dk_j))."}, {"id": "cauchy_residue_theorem", "subject": "Mathematical Physics", "text": "Cauchy residue theorem: oint_C f(z) dz = 2*pi*i * sum Res(f, z_k) for poles z_k inside C. For a pole of order m at z_0, Res(f, z_0) = (1/(m-1)!) * lim_{z->z_0} d^(m-1)/dz^(m-1)[(z-z_0)^m * f(z)]."}, {"id": "nuclear_shell_magic_numbers", "subject": "Nuclear and Particle Physics", "text": "Nuclear magic numbers 2, 8, 20, 28, 50, 82, 126 mark closed nucleon shells from a central potential plus strong attractive spin-orbit interaction V_so(r)*(L . S), lowering j = l + 1/2 relative to j = l - 1/2."}, {"id": "diatomic_reduced_mass_trap", "subject": "Atomic & Molecular", "text": "Diatomic vibrational frequency is nu = (1/(2*pi))*sqrt(K/mu) with reduced mass mu = m1*m2/(m1+m2). For homonuclear X2, mu = m/2, NOT m or 2m; using atomic mass m causes a sqrt(2) error."}, {"id": "poisson_bracket_identities", "subject": "Classical Mechanics", "text": "{f,g} = sum_i((df/dq_i)*(dg/dp_i) - (df/dp_i)*(dg/dq_i)). Fundamental: {q_i,p_j} = delta_ij, {q_i,q_j} = {p_i,p_j} = 0. Time evolution: df/dt = {f,H} + partial_f/partial_t. Angular momentum: {L_i,L_j} = epsilon_ijk*L_k."}, {"id": "harmonic_oscillator_algebra", "subject": "Quantum Mechanics", "text": "1D SHO H = p^2/(2*m) + (1/2)*m*omega^2*x^2 = hbar*omega*(a^dag*a + 1/2), [a, a^dag] = 1. Ladders: a|n> = sqrt(n)|n-1>, a^dag|n> = sqrt(n+1)|n+1>, E_n = (n + 1/2)*hbar*omega. Virial theorem gives <T> = <V> = E_n/2; E_0 = hbar*omega/2."}, {"id": "lorentz_force_and_motional_emf", "subject": "Electromagnetic Theory", "text": "Lorentz force F = q*(E + v x B); undeflected velocity selector v = E/B. Motional emf = integral (v x B).dl = B*l*v for a straight rod; Faraday flux rule emf = -dPhi_B/dt."}, {"id": "digital_boolean_flipflops_adcdac", "subject": "Electronics", "text": "De Morgan: (A+B)' = A'*B', (A*B)' = A'+B'; A XOR B = A'*B + A*B'. JK flip-flop Q_next = J*Q' + K'*Q (J=1, K=0 -> Set). N-bit ADC/DAC step LSB = V_ref/2^N, SNR_max = 6.02*N + 1.76 dB."}, {"id": "clausius_clapeyron_phase", "subject": "Thermodynamics", "text": "First-order coexistence: dP/dT = Delta_s / Delta_v = L / (T * Delta_v), where L is latent heat and Delta_v = v_2 - v_1. Ehrenfest 2nd-order: dP/dT = Delta_C_P/(T*V*Delta_alpha) = Delta_alpha/Delta_kappa_T."}, {"id": "bose_einstein_condensation", "subject": "Statistical Mechanics", "text": "3D non-relativistic ideal Bose gas (E = hbar^2*k^2/(2m)): T_c = (2*pi*hbar^2/(m*k_B))*(n/zeta(3/2))^(2/3), zeta(3/2) ~ 2.612. Condensate fraction for T < T_c: N_0/N = 1 - (T/T_c)^(3/2); C_V ~ T^(3/2) below T_c."}, {"id": "debye_einstein_specific_heat", "subject": "Solid State Physics", "text": "Dulong-Petit (T >> Theta_D): C_V = 3*N*k_B = 3*R. Einstein (single omega_E): C_V ~ exp(-Theta_E/T) as T->0. Debye (linear omega=v_s*k, cutoff omega_D): C_V = (12*pi^4/5)*N*k_B*(T/Theta_D)^3 for T << Theta_D, Theta_D = hbar*omega_D/k_B."}, {"id": "dirac_delta_sifting", "subject": "Mathematical Physics", "text": "Dirac delta satisfies int f(x)*delta(x-x_0) dx = f(x_0), delta(g(x)) = sum_i delta(x-x_i)/|g'(x_i)| at simple roots x_i, and delta(x) = (1/(2*pi)) * int_{-inf}^{inf} exp(i*k*x) dk."}, {"id": "gell_mann_nishijima_quarks", "subject": "Nuclear and Particle Physics", "text": "Gell-Mann-Nishijima formula: Q = I_3 + (B + S + C + B_bot + T)/2 = I_3 + Y/2. Quark charges: Q(u,c,t) = +2/3, Q(d,s,b) = -1/3 (in units of e = 1.602e-19 C), each carrying baryon number B = 1/3."}, {"id": "canonical_transformation", "subject": "Classical Mechanics", "text": "Transformation (q,p)->(Q,P) is canonical iff {Q_i,P_j}_(q,p) = delta_ij (symplectic condition M^T*J*M = J, det(M) = +1). Generating types: F1(q,Q,t), F2(q,P,t), F3(p,Q,t), F4(p,P,t); K = H + dF/dt; phase volume is invariant."}, {"id": "potential_wells_and_boxes", "subject": "Quantum Mechanics", "text": "1D infinite well [0,L]: psi_n = sqrt(2/L)*sin(n*pi*x/L), E_n = n^2*pi^2*hbar^2/(2*m*L^2) (n>=1). 3D cubic box: E = (n_x^2+n_y^2+n_z^2)*pi^2*hbar^2/(2*m*L^2), showing symmetry and accidental degeneracies like (1,1,5) vs (3,3,3)."}, {"id": "ac_rlc_resonance_and_power", "subject": "Electromagnetic Theory", "text": "Series RLC impedance Z = sqrt(R^2 + (omega*L - 1/(omega*C))^2); resonance at X_L = X_C -> omega_0 = 1/sqrt(L*C), Q = (1/R)*sqrt(L/C). Avg power P = V_rms*I_rms*cos(phi) = I_m^2*R/2."}, {"id": "planck_blackbody_radiation", "subject": "Statistical Mechanics", "text": "Planck spectral radiance: u(omega,T) = (hbar*omega^3)/(pi^2*c^3*(exp(hbar*omega/(k_B*T))-1)). Stefan-Boltzmann: j* = sigma*T^4, sigma = pi^2*k_B^4/(60*hbar^3*c^2) = 5.67037e-8 W/(m^2*K^4). Wien: lambda_max*T = 2.89777e-3 m*K."}, {"id": "hall_effect_bcs_london", "subject": "Solid State Physics", "text": "Hall coefficient R_H = E_y/(j_x*B_z) = 1/(n*q); quantum Hall R_xy = h/(nu*e^2). BCS gap (T=0): Delta_0 = 1.764*k_B*T_c, 2*Delta_0/(k_B*T_c) ~ 3.528. London: j_s = -(n_s*e^2/m)*A, lambda_L = sqrt(m/(mu_0*n_s*e^2)), Phi_0 = h/(2*e)."}];
 
     const ROLE_PREFIXES = {
-      student: "You are a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Student.",
-      degree: "You are a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.",
-      phd: "You are a wise and rigorous Physics study mentor. Speak clearly and naturally without markdown. Level: PhD.",
-      professor: "You are a wise and authoritative Physics professor. Speak clearly and naturally without markdown. Level: Professor."
+      student: "You are Vana, a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Student.",
+      degree: "You are Vana, a wise and friendly Physics study mentor. Speak clearly and naturally without markdown. Level: Degree.",
+      phd: "You are Vana, a wise and rigorous Physics study mentor. Speak clearly and naturally without markdown. Level: PhD.",
+      professor: "You are Vana, a wise and authoritative Physics professor. Speak clearly and naturally without markdown. Level: Professor."
     };
 
     const VOICE_PERSONAS = {
@@ -455,14 +475,63 @@
       t = t.replace(/<\/?think>/gi, " ");
       t = t.replace(/```[\s\S]*?```/g, " ");
       t = t.replace(/\*\*/g, "").replace(/[`#]/g, "");
+
+      // Scientific notation: 1.38e-23 -> 1.38 times 10 to the minus 23
+      t = t.replace(/(\d+(?:\.\d+)?)[eE]([+-]?\d+)/g, (_, m, e) => {
+        const expStr = e.startsWith("-") ? `minus ${e.slice(1)}` : e.replace(/^\+/, "");
+        return `${m} times 10 to the ${expStr}`;
+      });
+
+      // Dirac bra-ket & absolute value
+      t = t.replace(/<([A-Za-z0-9_^*+\-\s]+)\|([A-Za-z0-9_^*+\-\s]+)\|([A-Za-z0-9_^*+\-\s]+)>/g, " matrix element $1 $2 $3 ");
+      t = t.replace(/\|([A-Za-z0-9_+\-]+)>\s*/g, " ket $1 ");
+      t = t.replace(/<([A-Za-z0-9_+\-]+)\|/g, " bra $1 ");
+      t = t.replace(/\|([A-Za-z0-9_]+)\|/g, " mod $1 ");
+
+      // Common Physics units & abbreviations
+      t = t.replace(/\bm\/s\^2\b/g, "meters per second squared");
+      t = t.replace(/\bm\/s\b/g, "meters per second");
+      t = t.replace(/\bJ\/K\b/g, "joules per kelvin");
+      t = t.replace(/\bMeV\b/g, "mega electron volts");
+      t = t.replace(/\bGeV\b/g, "giga electron volts");
+      t = t.replace(/\beV\b/g, "electron volts");
+      t = t.replace(/\bGHz\b/g, "gigahertz");
+      t = t.replace(/\bMHz\b/g, "megahertz");
+      t = t.replace(/\bHz\b/g, "hertz");
+      t = t.replace(/\bfm\b/g, "femtometers");
+      t = t.replace(/\bhbar\b/g, "h bar");
+      t = t.replace(/\b([A-Za-z]+)_0\b/g, "$1 naught");
+
+      // Calculus & math functions spoken like a Physics teacher
+      t = t.replace(/\bd\/dt\b/g, "d by dt");
+      t = t.replace(/\bd\/dx\b/g, "d by dx");
+      t = t.replace(/\bd([A-Za-z]+)\/dt\b/g, "d $1 by dt");
+      t = t.replace(/\bd([A-Za-z]+)\/dx\b/g, "d $1 by dx");
+      t = t.replace(/\bdiv\s+/g, "divergence of ");
+      t = t.replace(/\bgrad\s+/g, "gradient of ");
+      t = t.replace(/\bTr\s*\(/g, "trace of (");
+      t = t.replace(/\bsqrt\s*\(/g, "square root of (");
+      t = t.replace(/\bsin\s*\(/g, "sine of (");
+      t = t.replace(/\bcos\s*\(/g, "cosine of (");
+      t = t.replace(/\btan\s*\(/g, "tangent of (");
+      t = t.replace(/\bln\s*\(/g, "natural log of (");
+      t = t.replace(/\bexp\s*\(/g, "exponential of (");
+      t = t.replace(/\b1\/2\b/g, "one half");
+
+      // Exponents & operators
+      t = t.replace(/\^dagger\b|\^dag\b/g, " dagger");
       t = t.replace(/\^2\b/g, " squared").replace(/\^3\b/g, " cubed");
-      t = t.replace(/\bhbar\b/g, "h bar").replace(/\beV\b/g, "electron volts");
+      t = t.replace(/\^\(([^)]+)\)/g, " to the power of $1");
+      t = t.replace(/\^([A-Za-z0-9\-]+)/g, " to the $1");
       t = t.replace(/->/g, " yields ").replace(/>=/g, " greater than or equal to ");
       t = t.replace(/<=/g, " less than or equal to ").replace(/!=/g, " not equal to ");
+      t = t.replace(/~/g, " approximately ");
       t = t.replace(/=/g, " equals ").replace(/\//g, " over ");
       t = t.replace(/\*/g, " times ").replace(/\+/g, " plus ");
-      t = t.replace(/(^|\s)-(\d)/g, "$1minus $2");
+      t = t.replace(/(^|[\s(])-([A-Za-z0-9])/g, "$1minus $2");
+      t = t.replace(/\s-\s/g, " minus ");
       t = t.replace(/_/g, " ");
+      t = t.replace(/[()]/g, " ");
       t = t.replace(/[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/gu, "");
       t = t.replace(/[^\x20-\x7E]/g, " ");
       t = t.replace(/\s+/g, " ").trim();
@@ -505,6 +574,64 @@
         for (const c of counts.values()) if (c >= 12) return true;
       }
       return false;
+    }
+
+    function trySolvePhysicsNumerical(raw) {
+      const q = String(raw || "").toLowerCase();
+      const nums = (q.match(/-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/g) || []).map(Number).filter(Number.isFinite);
+      const fmt = (v) => (Math.abs(v) >= 1e5 || (Math.abs(v) > 0 && Math.abs(v) < 1e-3))
+        ? toSpokenEnglish(v.toExponential(3))
+        : Number(v.toFixed(3)).toString();
+
+      // 1. Hydrogen Bohr level E_n = -13.606 / n^2 eV
+      if (/\bhydrogen\b/.test(q) && /\b(energy|level|state|orbit|n\s*=|n\s+equals)\b/.test(q) && nums.length >= 1) {
+        const n = Math.round(Math.abs(nums[0]));
+        if (n >= 1 && n <= 20) {
+          const e = -13.606 / (n * n);
+          return `For hydrogen, E n equals minus 13.606 electron volts over n squared. Plugging in n equals ${n} gives minus ${fmt(Math.abs(e))} electron volts.`;
+        }
+      }
+      // 2. Carnot efficiency eta = 1 - T_C / T_H
+      if (/\bcarnot\b/.test(q) && nums.length >= 2) {
+        const th = Math.max(nums[0], nums[1]), tc = Math.min(nums[0], nums[1]);
+        if (th > 0 && tc > 0 && th > tc) {
+          const eta = (1 - tc / th) * 100;
+          return `Using Carnot efficiency equals one minus T cold over T hot in kelvin, one minus ${tc} over ${th} gives ${fmt(eta)} percent.`;
+        }
+      }
+      // 3. Relativistic Lorentz factor gamma = 1 / sqrt(1 - beta^2)
+      if (/\b(lorentz|gamma|time dilation|length contraction)\b/.test(q) && nums.length >= 1) {
+        const b = nums[0];
+        if (b > 0 && b < 1) {
+          const g = 1 / Math.sqrt(1 - b * b);
+          return `Using gamma equals one over square root of one minus beta squared, with beta equal to ${b}, the Lorentz factor gamma is ${fmt(g)}.`;
+        }
+      }
+      // 4. Photon energy from wavelength in nm: E = 1239.84 / lambda(nm)
+      if (/\bphoton\b/.test(q) && /\b(nm|nanometer|wavelength)\b/.test(q) && nums.length >= 1 && nums[0] > 0) {
+        const e = 1239.84 / nums[0];
+        return `Using E equals h c over lambda, dividing 1239.84 electron volt nanometers by ${nums[0]} nanometers gives ${fmt(e)} electron volts.`;
+      }
+      // 5. Electron de Broglie wavelength from accelerating voltage V: lambda = 1.2264 / sqrt(V) nm
+      if (/\bde\s*broglie\b/.test(q) && /\b(volt|potential|accelerated)\b/.test(q) && nums.length >= 1 && nums[0] > 0) {
+        const lam = 1.2264 / Math.sqrt(nums[0]);
+        return `For a non-relativistic electron accelerated through ${nums[0]} volts, lambda equals 1.2264 over square root of V, giving ${fmt(lam)} nanometers.`;
+      }
+      // 6. Nuclear radius R = 1.2 * A^(1/3) fm
+      if (/\bnuclear\s+radius\b/.test(q) && nums.length >= 1 && nums[0] >= 1) {
+        const r = 1.2 * Math.cbrt(nums[0]);
+        return `Using R equals 1.2 times A to the power of one third femtometers for mass number ${nums[0]}, the nuclear radius is approximately ${fmt(r)} femtometers.`;
+      }
+      // 7. Bragg diffraction 2*d*sin(theta) = n*lambda (angle in degrees, d in angstroms)
+      if (/\bbragg\b/.test(q) && nums.length >= 2) {
+        const deg = nums.find(x => x > 5 && x < 90);
+        const d = nums.find(x => x !== deg && x > 0);
+        if (deg && d) {
+          const lam = 2 * d * Math.sin(deg * Math.PI / 180);
+          return `By Bragg's law, lambda equals two d times sine of theta. For spacing ${d} angstroms at ${deg} degrees, the first-order wavelength is ${fmt(lam)} angstroms.`;
+        }
+      }
+      return "";
     }
 
     function trySolveGeneralMath(raw) {
@@ -1571,6 +1698,10 @@
         this.duplexEnabled = true;
         this.sessionActive = false;
         this.activeRunId = 0;
+        this.recentTurns = [];
+        this.lastSubject = "";
+        this.selfLearnLog = this.loadJsonStorage("vana_self_learn_log_v1", []);
+        this.weakTopics = this.loadJsonStorage("vana_weak_topics_v1", {});
 
         this.els = {
           orbHit: document.getElementById("orbHitBtn"),
@@ -1585,6 +1716,8 @@
           voicePersonaSelect: document.getElementById("voicePersonaSelect"),
           modelFileInput: document.getElementById("modelFileInput"),
           notesFileInput: document.getElementById("notesFileInput"),
+          quizWeakBtn: document.getElementById("quizWeakBtn"),
+          exportSelfLearnBtn: document.getElementById("exportSelfLearnBtn"),
           modeSelect: document.getElementById("modeSelect"),
           espHost: document.getElementById("espHost"),
           espPin: document.getElementById("espPin"),
@@ -1594,6 +1727,121 @@
         };
 
         this.bindEvents();
+      }
+
+      loadJsonStorage(key, fallback) {
+        try {
+          const v = JSON.parse(localStorage.getItem(key) || "null");
+          return v !== null ? v : fallback;
+        } catch (_) { return fallback; }
+      }
+
+      saveJsonStorage(key, value) {
+        try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) {}
+      }
+
+      recordSelfLearnTurn(question, facts, answer, subject, rejectedAnswer = "") {
+        if (!question || !answer || answer.length < 12) return;
+        const lvl = this.els.levelSelect.value;
+        const factLines = (facts && facts.length)
+          ? facts.slice(0, 2).map(f => `- ${String(f.text || f).slice(0, 220)}`).join("\n")
+          : "- (none)";
+        const entry = {
+          prompt: `${this.personaPrefix()}\n<|facts|>\n${factLines}\n<|q|>${question}\n<|a|>`,
+          answer: `<think>\n1. Persona=Vana (${lvl}), subject=${subject || "Physics"}, turn_mode=self_learn.\n2. Keep spoken answer grounded, concise, and clear.\n</think>\n${answer}`,
+          grounded: Boolean(facts && facts.length),
+          level: lvl,
+          subject: subject || "Physics",
+          source: "vana_self_learn"
+        };
+        if (rejectedAnswer) entry.rejected = rejectedAnswer;
+        this.selfLearnLog.push(entry);
+        if (this.selfLearnLog.length > 500) this.selfLearnLog = this.selfLearnLog.slice(-500);
+        this.saveJsonStorage("vana_self_learn_log_v1", this.selfLearnLog);
+      }
+
+      handleMistakeCorrection(rawQuestion) {
+        const m = String(rawQuestion || "").match(/(?:correction\s*:|that(?:'s| is) wrong[,.]?\s*|no vana[,.]?\s*|actually[,.]?\s*(?:the right answer is|it is)\s*)(.+)/i);
+        if (!m || !m[1] || m[1].trim().length < 8) return "";
+        const correction = m[1].trim();
+        if (checkStudentSafety(correction)) return checkStudentSafety(correction);
+        const prev = this.recentTurns.length ? this.recentTurns[this.recentTurns.length - 1] : null;
+        const subj = prev ? prev.subject : (this.lastSubject || "Physics");
+        const id = `corr_${Date.now().toString(36)}`;
+        this.brain.addFact(id, subj, correction);
+        this.brain.save();
+        this.markWeakTopic(subj);
+        if (prev) {
+          this.recordSelfLearnTurn(prev.q, [{ text: correction }], correction, subj, prev.a);
+        }
+        if (this.els.modeSelect.value === "esp32") {
+          const host = this.els.espHost.value.replace(/\/+$/, "");
+          fetch(`${host}/api/facts`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-Auth-Pin": this.els.espPin.value },
+            body: JSON.stringify({ id, text: correction })
+          }).catch(() => {});
+          if (prev) {
+            fetch(`${host}/api/feedback`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Auth-Pin": this.els.espPin.value },
+              body: JSON.stringify({ question: prev.q, agent: "Topic Mentor", positive: false })
+            }).catch(() => {});
+          }
+        }
+        return `Thank you for correcting me. I have learned that ${toSpokenEnglish(correction)} and saved it in my memory so I will get it right next time.`;
+      }
+
+      markWeakTopic(subject) {
+        if (!subject) return;
+        this.weakTopics[subject] = (this.weakTopics[subject] || 0) + 1;
+        this.saveJsonStorage("vana_weak_topics_v1", this.weakTopics);
+      }
+
+      pickWeakestTopic() {
+        const entries = Object.entries(this.weakTopics).sort((a, b) => b[1] - a[1]);
+        if (entries.length) return entries[0][0];
+        const subjects = Array.from(new Set(this.brain.facts.map(f => f.subject)));
+        return subjects[Math.floor(Math.random() * subjects.length)] || "Quantum Mechanics";
+      }
+
+      exportSelfLearnJsonl() {
+        if (!this.selfLearnLog.length) {
+          this.setDrawerStatus("No self-learning sessions logged yet. Talk to Vana first.");
+          return;
+        }
+        const blob = new Blob(
+          [this.selfLearnLog.map(r => JSON.stringify(r)).join("\n") + "\n"],
+          { type: "application/jsonl" }
+        );
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "vana_self_learn.jsonl";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        this.setDrawerStatus(`Exported ${this.selfLearnLog.length} turns to vana_self_learn.jsonl.`);
+      }
+
+      startWeakTopicQuiz() {
+        const topic = this.pickWeakestTopic();
+        const hits = this.brain.query(topic, 2);
+        const fact = hits[0] ? toSpokenEnglish(hits[0].text) : "";
+        this.openDrawer(false);
+        this.sessionActive = true;
+        document.body.dataset.active = "true";
+        const quizPrompt = fact
+          ? `Let us revise ${topic}. Quick check: can you tell me the main idea behind ${topic}? Whenever you are ready, speak your answer, or say explain it to hear the key result.`
+          : `Let us revise ${topic}. What is the key principle you remember about ${topic}?`;
+        this.lastSubject = topic;
+        this.recentTurns.push({ q: `Quiz on ${topic}`, a: fact || quizPrompt, subject: topic });
+        if (this.recentTurns.length > 4) this.recentTurns.shift();
+        this.voice.speak(quizPrompt, this.els.voicePersonaSelect.value, () => {
+          if (this.duplexEnabled && this.sessionActive) this.voice.startListening();
+          else this.orb.setState("idle");
+        });
       }
 
       thinkLoopsForMode() {
@@ -1632,6 +1880,7 @@
       }
 
       triggerBargeIn(resumeListening = true) {
+        if (this.voice.isSpeaking && this.lastSubject) this.markWeakTopic(this.lastSubject);
         this.activeRunId++;
         this.voice.stopSpeech();
         this.llm.abort();
@@ -1689,37 +1938,79 @@
         document.body.dataset.active = "true";
         this.orb.setState("thinking");
 
+        const qLow = String(question || "").toLowerCase().trim();
         let reply = checkStudentSafety(question);
+        let usedHits = [];
+        let activeSubject = this.lastSubject || "Physics";
+
+        if (!reply && /^(who are you|what is your name|hey vana|hi vana|hello vana)\??$/.test(qLow)) {
+          reply = "I am Vana, your personal offline Physics study mentor. Ask me anything from your notes, or say quiz me on my weak topic.";
+        }
+        if (!reply && /\b(quiz me|test me|weak topic)\b/.test(qLow)) {
+          this.startWeakTopicQuiz();
+          return;
+        }
+        if (!reply && /\b(simpler|repeat|again|did not understand|didn't understand|confused)\b/.test(qLow) && this.lastSubject) {
+          this.markWeakTopic(this.lastSubject);
+        }
+        if (!reply) reply = this.handleMistakeCorrection(question);
+        if (!reply) reply = trySolvePhysicsNumerical(question);
         if (!reply) reply = trySolveGeneralMath(question);
+
+        const resolvedQ = (this.recentTurns.length && qLow.split(/\s+/).length <= 7 && /\b(it|that|this|simpler|analogy|more|why|explain it)\b/.test(qLow))
+          ? `${question} (Context topic: ${this.lastSubject || this.recentTurns[this.recentTurns.length - 1].subject})`
+          : question;
 
         if (!reply && this.els.modeSelect.value === "esp32") {
           try {
-            reply = await this.askEsp32(question);
+            reply = await this.askEsp32(resolvedQ);
           } catch (_) {
             reply = "";
           }
         }
 
         if (!reply) {
-          const hits = this.brain.query(question, 3);
+          const hits = this.brain.query(resolvedQ, 3);
+          usedHits = hits.filter(h => h.sim >= 0.06);
+          if (hits[0]) activeSubject = hits[0].subject;
           if (this.llm.loaded) {
+            const isStrictFormula = /\b(formula|equation|value|unit|constant|calculate|number|derive)\b/.test(qLow);
             const gen = await this.llm.generate(
               this.personaPrefix(),
-              hits.filter(h => h.sim >= 0.06).map(h => h.text),
-              question,
-              { thinkLoopsOverride: this.thinkLoopsForMode(), temperature: 0.36, maxNewTokens: 96 }
+              usedHits.map(h => h.text),
+              resolvedQ,
+              {
+                thinkLoopsOverride: this.thinkLoopsForMode(),
+                temperature: isStrictFormula ? 0.18 : 0.56,
+                topP: isStrictFormula ? 0.85 : 0.92,
+                repetitionPenalty: 1.18,
+                maxNewTokens: 104
+              }
             );
             if (gen.aborted || runId !== this.activeRunId) return;
             reply = gen.answer;
           }
           if (!reply || reply.length < 6) {
-            reply = this.buildGroundedSpokenAnswer(question, hits);
+            reply = this.buildGroundedSpokenAnswer(resolvedQ, hits);
           }
         }
 
         if (runId !== this.activeRunId) return;
+        this.lastSubject = activeSubject;
+        this.recentTurns.push({ q: question, a: reply, subject: activeSubject });
+        if (this.recentTurns.length > 4) this.recentTurns.shift();
+        this.recordSelfLearnTurn(question, usedHits, reply, activeSubject);
+
         this.voice.speak(reply, this.els.voicePersonaSelect.value, () => {
           if (runId !== this.activeRunId) return;
+          if (this.els.modeSelect.value === "esp32") {
+            const host = this.els.espHost.value.replace(/\/+$/, "");
+            fetch(`${host}/api/feedback`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "X-Auth-Pin": this.els.espPin.value },
+              body: JSON.stringify({ question: resolvedQ, agent: "Topic Mentor", positive: true })
+            }).catch(() => {});
+          }
           if (this.duplexEnabled && this.sessionActive) {
             this.voice.startListening();
           } else {
@@ -1757,6 +2048,8 @@
         this.els.settingsBtn.addEventListener("click", () => this.openDrawer(true));
         this.els.closeDrawerBtn.addEventListener("click", () => this.openDrawer(false));
         this.els.backdrop.addEventListener("click", () => this.openDrawer(false));
+        this.els.quizWeakBtn.addEventListener("click", () => this.startWeakTopicQuiz());
+        this.els.exportSelfLearnBtn.addEventListener("click", () => this.exportSelfLearnJsonl());
 
         this.els.levelSelect.addEventListener("change", () => {
           if (this.llm.loaded) this.llm.pinSystemPrompt(this.personaPrefix(), this.thinkLoopsForMode());

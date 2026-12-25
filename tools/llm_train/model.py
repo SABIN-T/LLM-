@@ -120,6 +120,12 @@ PRESETS: Dict[str, TinyLlamaConfig] = {
         use_qk_norm=True, think_loops=3, think_start=2, think_end=5, logit_softcap=30.0,
         quant_mode="bitnet_158"
     ),
+    # Colab A100-only deep dense teacher (~40.1M FP/BF16, 0 B extra on ESP32-S3!)
+    # Matches dim=384 / n_heads=6 / n_kv_heads=2 / ctx=512 of 26m/32m_think_moe_bitnet for 1-to-1 BitDistill
+    "teacher_40m": TinyLlamaConfig(
+        dim=384, hidden_dim=2048, n_layers=14, n_heads=6, n_kv_heads=2, vocab_size=4096, max_seq_len=512,
+        use_qk_norm=True, logit_softcap=30.0, quant_mode="fp"
+    ),
 }
 
 
@@ -346,7 +352,7 @@ class SparseMoeSwiGLU(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, T, C = x.shape
-        x_flat = x.view(-1, C)  # [N, C]
+        x_flat = x.reshape(-1, C)  # [N, C]
         n_tokens = x_flat.size(0)
 
         logits = self.router(x_flat)  # [N, E]
@@ -370,8 +376,8 @@ class SparseMoeSwiGLU(nn.Module):
             x_sel = x_flat.index_select(0, tok_rows)
             y_sel = self.experts[e](x_sel, self.subln)
             w_sel = topk_weights[tok_rows, slot_cols].unsqueeze(-1)
-            out.index_add_(0, tok_rows, y_sel * w_sel)
-        return out.view(B, T, C)
+            out.index_add_(0, tok_rows, (y_sel * w_sel).to(out.dtype))
+        return out.reshape(B, T, C)
 
 
 class TransformerBlock(nn.Module):

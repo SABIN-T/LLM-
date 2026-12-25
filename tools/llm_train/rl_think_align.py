@@ -113,7 +113,8 @@ class SimpoPairDataset(Dataset):
         for r in rows:
             p_ids = [self.bos_id] + tokenizer.encode(r["prompt"]).ids
             c_ids = tokenizer.encode(r["answer"]).ids + [self.eos_id]
-            rej_txt = make_rejected_answer(r["answer"], rng.choice(answers_pool), rng)
+            # Use real logged mistake (`rejected`) from Vana self-learning if present!
+            rej_txt = r.get("rejected") or make_rejected_answer(r["answer"], rng.choice(answers_pool), rng)
             r_ids = tokenizer.encode(rej_txt).ids + [self.eos_id]
 
             def pack(ans_ids: List[int]) -> Tuple[List[int], List[int]]:
@@ -170,7 +171,7 @@ def main() -> None:
 
     tok = Tokenizer.from_file(str(args.tokenizer))
     ds = SimpoPairDataset(args.train_data, tok, cfg.max_seq_len)
-    loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True)
+    loader = DataLoader(ds, batch_size=args.batch_size, shuffle=True, drop_last=True, num_workers=2 if device.type == "cuda" else 0, pin_memory=(device.type == "cuda"))
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
 
     use_amp = device.type == "cuda"

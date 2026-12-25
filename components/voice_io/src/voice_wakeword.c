@@ -190,6 +190,7 @@ bool voice_wake_feed(VoiceWakeWord* ww,
 const char* voice_wake_strip_text_trigger(const char* transcript) {
     if (!transcript) return NULL;
     static const char* const kPrefixes[] = {
+        "hey vana ", "hi vana ", "ok vana ", "vana ",
         "hey buddy ", "hey assistant ", "hi buddy ", "ok buddy ", "buddy ", "assistant "
     };
     const size_t n = sizeof(kPrefixes) / sizeof(kPrefixes[0]);
