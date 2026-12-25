@@ -2835,37 +2835,54 @@
           if (hits[0]) activeSubject = hits[0].subject;
           if (this.llm.loaded) {
             const isStrictFormula = /\b(formula|equation|value|unit|constant|calculate|number|derive)\b/.test(qLow);
+            const hasGarbleWord = (w) => (
+              /[{}\[\]\\|~^`<>]/.test(w) ||
+              /[a-z][A-Z]{2,}/.test(w) ||
+              /^[A-Z]{2,}[a-z]{1,2}$/.test(w) ||
+              (/[a-zA-Z]/.test(w) && /\d/.test(w) && w.length >= 3 && !/^(?:1D|2D|3D|CO2|H2O|U235|n1|n2|T1|T2|v1|v2|R1|R2|L1|L2|E1|E2|A1|A2|k1|k2|m1|m2|p1|p2|q1|q2)$/i.test(w)) ||
+              /[^a-zA-Z0-9.,?!'%-]/.test(w) ||
+              /[bcdfghjklmnpqrstvwxz]{5,}/i.test(w)
+            );
             const isGarbled = (s) => {
-              if (!s || s.length < 8) return true;
+              if (!s || s.length < 12) return true;
               if (/1\.\s*Identify\s+topic|isolate relevant fact|2\.\s*Verify/i.test(s)) return true;
               const words = s.split(/\s+/).filter(Boolean);
-              if (words.length < 3) return true;
-              const weird = words.filter(w =>
-                /[^a-zA-Z0-9.,?!'%-]/.test(w) ||
-                /[a-z][A-Z]{2,}/.test(w) ||
-                (/[a-zA-Z]/.test(w) && /\d/.test(w) && w.length >= 3)
-              ).length;
+              if (words.length < 4) return true;
+              const weird = words.filter(hasGarbleWord).length;
               const alphaWords = words.filter(w => /^[a-zA-Z]{2,}[.,?!:;']*$/.test(w)).length;
-              return (weird / words.length > 0.16) || (alphaWords / words.length < 0.52);
+              return (weird / words.length > 0.06) || (alphaWords / words.length < 0.62);
+            };
+            const cleanTrailingDrift = (s) => {
+              if (!s) return "";
+              const sents = String(s).split(/(?<=[.!?])\s+/).map(x => x.trim()).filter(Boolean);
+              const good = [];
+              for (const sent of sents) {
+                const ws = sent.split(/\s+/).filter(Boolean);
+                if (ws.some(hasGarbleWord)) break;
+                good.push(sent);
+                if (good.length >= 3) break;
+              }
+              return good.join(" ").trim();
             };
 
             const gen = await this.llm.generate(
               this.personaPrefix(),
-              usedHits.slice(0, 4).map(h => h.text),
+              usedHits.slice(0, 3).map(h => h.text),
               resolvedQ,
               {
                 thinkLoopsOverride: this.thinkLoopsForMode(resolvedQ),
-                temperature: isStrictFormula ? 0.10 : 0.22,
-                topK: 16,
-                topP: isStrictFormula ? 0.80 : 0.84,
-                repetitionPenalty: 1.18,
-                maxNewTokens: 176
+                temperature: isStrictFormula ? 0.05 : 0.10,
+                topK: 8,
+                topP: 0.78,
+                repetitionPenalty: 1.20,
+                maxNewTokens: 112
               }
             );
             if (gen.aborted || runId !== this.activeRunId) return;
-            reply = isGarbled(gen.answer) ? "" : gen.answer;
+            const trimmed1 = cleanTrailingDrift(gen.answer);
+            reply = isGarbled(trimmed1) ? "" : trimmed1;
 
-            // Self-Reflection "Think Again" retry: if draft was noisy/garbled, re-think deeper at sharp T=0.12!
+            // Self-Reflection "Think Again" retry: greedy T=0.0 if draft drifted
             if (!reply && !this.llm.abortFlag && runId === this.activeRunId) {
               this.setVanaSubtitle("Thinking again carefully...");
               const retry = await this.llm.generate(
@@ -2873,16 +2890,17 @@
                 usedHits.slice(0, 2).map(h => h.text),
                 resolvedQ,
                 {
-                  thinkLoopsOverride: 3,
-                  temperature: 0.12,
-                  topK: 16,
-                  topP: 0.80,
+                  thinkLoopsOverride: this.thinkLoopsForMode(resolvedQ),
+                  temperature: 0.0,
+                  topK: 1,
+                  topP: 0.75,
                   repetitionPenalty: 1.24,
-                  maxNewTokens: 176
+                  maxNewTokens: 112
                 }
               );
               if (retry.aborted || runId !== this.activeRunId) return;
-              reply = isGarbled(retry.answer) ? "" : retry.answer;
+              const trimmed2 = cleanTrailingDrift(retry.answer);
+              reply = isGarbled(trimmed2) ? "" : trimmed2;
             }
           }
           if (!reply || reply.length < 6) {
