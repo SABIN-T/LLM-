@@ -151,7 +151,7 @@ def main() -> None:
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
     use_amp = device.type == "cuda"
     amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
-    scaler = torch.cuda.amp.GradScaler(enabled=(use_amp and amp_dtype == torch.float16))
+    scaler = torch.amp.GradScaler("cuda", enabled=(use_amp and amp_dtype == torch.float16))
 
     max_start = len(token_stream) - seq_len - 1
     model.train()
@@ -159,8 +159,8 @@ def main() -> None:
     for step in pbar:
         starts = torch.randint(0, max_start, (args.batch_size,))
         batch = torch.stack([token_stream[s : s + seq_len] for s in starts])
-        x = batch[:, :-1].to(device, non_blocking=True)
-        y = batch[:, 1:].to(device, non_blocking=True)
+        x = batch[:, :-1].contiguous().to(device, non_blocking=True)
+        y = batch[:, 1:].contiguous().to(device, non_blocking=True)
 
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):

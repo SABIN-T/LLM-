@@ -539,7 +539,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
-    ckpt = torch.load(args.checkpoint, map_location="cpu")
+    ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     cfg = TinyLlamaConfig(**ckpt["config"])
     sd = ckpt["model_state_dict"]
     tok_blob = serialize_tokenizer(args.tokenizer, cfg.vocab_size)

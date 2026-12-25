@@ -128,7 +128,7 @@ def bitdistill_step(
         s_inp, targets=targets, return_attn_relations=True, rel_layer_idx=rel_layer_idx
     )
 
-    l_kd = kl_logits_loss(s_logits.view(-1, s_logits.size(-1)), t_logits.view(-1, t_logits.size(-1)), temp)
+    l_kd = kl_logits_loss(s_logits.reshape(-1, s_logits.size(-1)), t_logits.reshape(-1, t_logits.size(-1)), temp)
     l_ad = attention_relation_loss(s_rels, t_rels)
     if s_ce is None:
         loss = alpha_kd * l_kd + alpha_ad * l_ad
@@ -199,7 +199,7 @@ def main() -> None:
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     preset_cfg = TinyLlamaConfig(**PRESETS[args.preset].__dict__)
-    ckpt = torch.load(args.teacher, map_location=device)
+    ckpt = torch.load(args.teacher, map_location=device, weights_only=False)
     t_cfg = TinyLlamaConfig(**ckpt["config"])
     t_cfg.quant_mode = "fp"
     t_cfg.max_seq_len = max(t_cfg.max_seq_len, preset_cfg.max_seq_len)

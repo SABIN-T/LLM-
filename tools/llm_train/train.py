@@ -129,7 +129,7 @@ def main() -> None:
     model = TinyLlama(cfg).to(device)
 
     if args.init_from is not None and args.init_from.exists():
-        ckpt = torch.load(args.init_from, map_location=device)
+        ckpt = torch.load(args.init_from, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model_state_dict"], strict=False)
         print(f"Loaded Stage 1 pretrained weights from {args.init_from}")
     elif args.init_from is not None:
@@ -162,7 +162,7 @@ def main() -> None:
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
     use_amp = device.type == "cuda"
     amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
-    scaler = torch.cuda.amp.GradScaler(enabled=(use_amp and amp_dtype == torch.float16))
+    scaler = torch.amp.GradScaler("cuda", enabled=(use_amp and amp_dtype == torch.float16))
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     best_val_loss = float("inf")

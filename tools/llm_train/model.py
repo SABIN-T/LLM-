@@ -551,12 +551,12 @@ class TinyLlama(nn.Module):
         loss = None
         ee_loss_val = 0.0
         if targets is not None:
-            loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1), ignore_index=-100)
+            loss = F.cross_entropy(logits.reshape(-1, logits.size(-1)), targets.reshape(-1), ignore_index=-100)
             if self.cfg.n_experts > 1:
                 loss = loss + 0.01 * (moe_aux / float(max(1, total_passes)))
             if ee_logits is not None:
                 # LEVER self-speculative exit head loss: CE + KL toward detached final logits
-                ee_ce = F.cross_entropy(ee_logits.view(-1, ee_logits.size(-1)), targets.view(-1), ignore_index=-100)
+                ee_ce = F.cross_entropy(ee_logits.reshape(-1, ee_logits.size(-1)), targets.reshape(-1), ignore_index=-100)
                 t_probs = F.softmax(logits.detach().float() / 2.0, dim=-1)
                 ee_logp = F.log_softmax(ee_logits.float() / 2.0, dim=-1)
                 ee_kl = F.kl_div(ee_logp, t_probs, reduction="batchmean") * 4.0
