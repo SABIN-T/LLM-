@@ -155,6 +155,7 @@ def main() -> int:
         "tools/llm_train/build_symbols_foundations_polish.py",
         "tools/llm_train/build_1000_fundamental_physics_qa.py",
         "tools/llm_train/build_stem_logic_english_pack.py",
+        "tools/llm_train/build_hard_derivations_equations_pack.py",
     ):
         if (ROOT / script).exists():
             run_step([sys.executable, script], f"Stage 1: {Path(script).name}")
