@@ -2825,14 +2825,25 @@
           this.startWeakTopicQuiz();
           return;
         }
-        // Session memory commands ("what were we studying", "recap", "new session", "clear session")
-        if (!reply && /^(?:what were we studying|what did we study|recap(?: our session)?|session summary|remember last|last topic)[.!?\s]*$/i.test(qCleanLow)) {
+        // Full session memory recall ("what did I ask before", "what happened before", "remember everything", "recap")
+        if (!reply && /^(?:what were we studying|what did we study|what did i ask(?: before| last| earlier)?|what was my last question|what happened before|what did we talk about|remember everything|full history|recap(?: our session)?|session summary|remember last|last topic)[.!?\s]*$/i.test(qCleanLow)) {
           if (this.recentTurns.length) {
-            const recentList = this.recentTurns.slice(-3).map((t, idx) => `${idx + 1}: ${t.q}`).join("; ");
-            reply = `In our saved study session, we last discussed ${this.lastSubject || "Physics"}. Your recent questions were: ${recentList}. Say continue or ask a follow-up whenever you are ready.`;
+            const wantLastOnly = /last question|last topic|remember last/i.test(qCleanLow);
+            if (wantLastOnly) {
+              const last = this.recentTurns[this.recentTurns.length - 1];
+              reply = `Your last question was: "${last.q}". I explained: ${String(last.a || "").slice(0, 220)}`;
+            } else {
+              const slice = this.recentTurns.slice(-5);
+              const items = slice.map((t, idx) => `${idx + 1}. You asked "${t.q}" and we covered ${t.subject || "Physics"}`).join(". ");
+              reply = `I remember ${this.recentTurns.length} study turns in your saved session. Here are the most recent: ${items}. Ask me to go deeper on any of them, or say export my study data.`;
+            }
           } else {
-            reply = "Your study session is fresh right now. Ask me any Physics topic to begin, and I will remember it across turns.";
+            reply = "Your study session is fresh right now. Ask me any question to begin, and I will remember everything we cover.";
           }
+        }
+        if (!reply && /^(?:export (?:my )?(?:study )?data|save (?:my )?(?:study )?data|download (?:my )?(?:study )?data)[.!?\s]*$/i.test(qCleanLow)) {
+          this.exportSelfLearnLog();
+          reply = `Saved your clean study session data (${this.selfLearnLog.length} turns) in Vana training JSONL format.`;
         }
         if (!reply && /^(?:clear session|new session|reset session|forget session)[.!?\s]*$/i.test(qCleanLow)) {
           this.recentTurns = [];
@@ -2989,7 +3000,7 @@
         const isChitchat = /^(?:Paused\.|Okay, stopped\.|Session cleared|Hey there|Yes, I am listening|Yes, I can hear you|I am Vana|I am doing great|You are very welcome|I do not have that exact topic)/i.test(reply || "");
         if (reply && reply.length >= 25 && !isChitchat && String(storedQ || "").trim().length >= 4) {
           this.recentTurns.push({ q: storedQ, a: reply, subject: activeSubject, ts: Date.now() });
-          if (this.recentTurns.length > 20) this.recentTurns.shift();
+          if (this.recentTurns.length > 100) this.recentTurns.shift();
           this.saveJsonStorage("vana_session_turns_v1", this.recentTurns);
         }
         // Multi-turn Episodic Study Memory (#3): index substantive Physics turns only (never greetings/chitchat)
