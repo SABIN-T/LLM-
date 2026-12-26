@@ -1161,12 +1161,18 @@ static void apply_repetition_penalty(float* logits, uint32_t vocab_size,
                                      const int32_t* recent_ids, size_t n_recent,
                                      float rep_pen) {
     if (rep_pen <= 1.001f || !recent_ids || n_recent == 0) return;
-    for (size_t i = 0; i < n_recent; ++i) {
+    /* Window to last 32 tokens and penalize each unique token ID at most once */
+    const size_t win_start = (n_recent > 32U) ? (n_recent - 32U) : 0U;
+    for (size_t i = win_start; i < n_recent; ++i) {
         const int32_t tid = recent_ids[i];
-        if (tid >= 0 && (uint32_t)tid < vocab_size) {
-            if (logits[tid] > 0.0f) logits[tid] /= rep_pen;
-            else                    logits[tid] *= rep_pen;
+        if (tid < 0 || (uint32_t)tid >= vocab_size) continue;
+        bool already_seen = false;
+        for (size_t j = win_start; j < i; ++j) {
+            if (recent_ids[j] == tid) { already_seen = true; break; }
         }
+        if (already_seen) continue;
+        if (logits[tid] > 0.0f) logits[tid] /= rep_pen;
+        else                    logits[tid] *= rep_pen;
     }
 }
 

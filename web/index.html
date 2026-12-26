@@ -637,6 +637,15 @@
         if (tri) return true;
       }
       const words = String(text || "").toLowerCase().trim().split(/\s+/).filter(Boolean);
+      if (words.length >= 12) {
+        // Catch repeated 5-word phrases (e.g. "Here is the clear physical picture.")
+        const seenPhrases = new Set();
+        for (let i = 0; i <= words.length - 5; i++) {
+          const ph = words.slice(i, i + 5).join(" ");
+          if (seenPhrases.has(ph)) return true;
+          seenPhrases.add(ph);
+        }
+      }
       if (words.length >= 24) {
         const counts = new Map();
         for (const w of words.slice(-24)) counts.set(w, (counts.get(w) || 0) + 1);
@@ -1622,7 +1631,9 @@
       sample(temperature, topK, topP, repPen, recentIds) {
         const logits = this.logits, V = this.hdr.vocabSize;
         if (repPen > 1.001 && recentIds.length) {
-          for (const tid of recentIds) {
+          // Standard single-application repetition penalty over unique recent tokens (last 32)
+          const seen = new Set(recentIds.slice(-32));
+          for (const tid of seen) {
             if (tid >= 0 && tid < V) logits[tid] = logits[tid] > 0 ? logits[tid] / repPen : logits[tid] * repPen;
           }
         }
@@ -1674,10 +1685,9 @@
           .slice(0, 185);
         let prompt = (personaPrefix ? `${personaPrefix}\n` : "") + "<|facts|>\n";
         if (facts && facts.length) {
-          for (const f of facts.slice(0, 3)) {
-            const cf = compressFactForCtx(f);
-            if (cf) prompt += `- ${cf}\n`;
-          }
+          // Cap to 1 concise fact so prompt + answer stay strictly inside the trained 256-token RoPE window
+          const cf = compressFactForCtx(facts[0]).slice(0, 140);
+          prompt += cf ? `- ${cf}\n` : "- (none)\n";
         } else {
           prompt += "- (none)\n";
         }
@@ -1697,16 +1707,17 @@
         }
 
         const eosId = this.specialIds[2];
+        const maxPos = Math.min(this.hdr.maxSeqLen, 256);
         let pos = promptIds.length, gen = 0, out = "";
         const recentIds = [];
         let nextId = this.sample(temperature, topK, topP, repPen, recentIds);
-        while (gen < maxNew && pos < this.hdr.maxSeqLen && !this.abortFlag) {
+        while (gen < maxNew && pos < maxPos && !this.abortFlag) {
           if (nextId === eosId || nextId < 0) break;
           gen++;
           recentIds.push(nextId);
           out += this.decodeToken(nextId);
           if (isNougatRepCollapsed(out, recentIds)) break;
-          if (gen >= maxNew || pos + 1 >= this.hdr.maxSeqLen) break;
+          if (gen >= maxNew || pos + 1 >= maxPos) break;
           if ((gen & 1) === 0) await new Promise(r => setTimeout(r, 0));
           if (this.abortFlag) break;
           this.forwardToken(nextId, pos, true, loopsOvr);
@@ -2875,10 +2886,16 @@
 
         if (!reply) {
           const hits = this.brain.query(resolvedQ, 5);
-          usedHits = hits.filter(h => h.sim >= 0.06);
-          if (hits[0]) activeSubject = hits[0].subject;
+          const isStrictFormula = /\b(formula|equation|value|unit|constant|calculate|number|derive)\b/.test(qLow);
+          // Only inject user notes/corrections (sim >= 0.35) or high-confidence formula facts when explicitly asked;
+          // prevents unrelated raw ASCII-math DEFAULT_FACTS from polluting general queries & blowing past 256-token RoPE!
+          usedHits = hits.filter(h => {
+            const isUserOrSession = /^(?:user_|corr_|ep_|note_)/i.test(String(h.id || ""));
+            if (isUserOrSession) return h.sim >= 0.35;
+            return isStrictFormula && h.sim >= 0.72;
+          });
+          if (hits[0] && hits[0].sim >= 0.35) activeSubject = hits[0].subject;
           if (this.llm.loaded) {
-            const isStrictFormula = /\b(formula|equation|value|unit|constant|calculate|number|derive)\b/.test(qLow);
             const hasGarbleWord = (w) => (
               /[{}\[\]\\|~^`<>]/.test(w) ||
               /[a-z][A-Z]{2,}/.test(w) ||
@@ -2900,10 +2917,14 @@
               if (!s) return "";
               const sents = String(s).split(/(?<=[.!?])\s+/).map(x => x.trim()).filter(Boolean);
               const good = [];
+              const seenSents = new Set();
               for (const sent of sents) {
                 const ws = sent.split(/\s+/).filter(Boolean);
                 const badCount = ws.filter(hasGarbleWord).length;
                 if (/[{}\[\]\\|~^`<>]/.test(sent) || badCount >= 2) break;
+                const normKey = sent.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+                if (normKey && seenSents.has(normKey)) break;
+                if (normKey) seenSents.add(normKey);
                 good.push(sent);
                 if (good.length >= 4) break;
               }
@@ -2916,7 +2937,7 @@
 
             const llmFacts = [];
             if (sessionContextFact) llmFacts.push(sessionContextFact);
-            for (const h of usedHits.slice(0, sessionContextFact ? 2 : 3)) llmFacts.push(h.text);
+            else if (usedHits.length) llmFacts.push(usedHits[0].text);
             const gen = await this.llm.generate(
               this.personaPrefix(),
               llmFacts,
@@ -2926,8 +2947,8 @@
                 temperature: isStrictFormula ? 0.05 : 0.10,
                 topK: 8,
                 topP: 0.78,
-                repetitionPenalty: 1.20,
-                maxNewTokens: 160
+                repetitionPenalty: 1.15,
+                maxNewTokens: 140
               }
             );
             if (gen.aborted || runId !== this.activeRunId) return;
@@ -2939,15 +2960,15 @@
               this.setVanaSubtitle("Thinking again carefully...");
               const retry = await this.llm.generate(
                 this.personaPrefix(),
-                llmFacts.slice(0, 2),
+                llmFacts.slice(0, 1),
                 resolvedQ,
                 {
                   thinkLoopsOverride: this.thinkLoopsForMode(resolvedQ),
                   temperature: 0.0,
                   topK: 1,
                   topP: 0.75,
-                  repetitionPenalty: 1.24,
-                  maxNewTokens: 160
+                  repetitionPenalty: 1.15,
+                  maxNewTokens: 140
                 }
               );
               if (retry.aborted || runId !== this.activeRunId) return;
