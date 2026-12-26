@@ -2714,7 +2714,9 @@
 
       buildGroundedSpokenAnswer(question, hits) {
         const lvl = this.els.levelSelect.value;
-        const best = hits && hits[0];
+        // Never read raw "Q: ... A: ..." episodic session logs as a spoken answer!
+        const nonEpHits = (hits || []).filter(h => h && !/^ep_/i.test(String(h.id || "")) && !/^Q:\s/i.test(String(h.text || "")));
+        const best = nonEpHits[0];
         const qWords = String(question || "").toLowerCase().split(/\W+/).filter(w => w.length >= 4 && !/^(what|your|name|this|that|with|from|about|tell|explain|please|vana|could|would|should|have|does)$/.test(w));
         const bestText = best ? (best.subject + " " + best.text).toLowerCase() : "";
         const kwOverlap = qWords.some(w => bestText.includes(w));
@@ -2944,8 +2946,8 @@
               resolvedQ,
               {
                 thinkLoopsOverride: this.thinkLoopsForMode(resolvedQ),
-                temperature: isStrictFormula ? 0.05 : 0.10,
-                topK: 8,
+                temperature: 0.0,
+                topK: 1,
                 topP: 0.78,
                 repetitionPenalty: 1.15,
                 maxNewTokens: 140
@@ -2984,13 +2986,14 @@
         if (runId !== this.activeRunId) return;
         this.lastSubject = activeSubject;
         const storedQ = isShortYesFollowup ? cleanedQuestion : question;
-        if (reply && reply.length >= 20 && !/^Paused\.|^Okay, stopped\.|^Session cleared/i.test(reply)) {
+        const isChitchat = /^(?:Paused\.|Okay, stopped\.|Session cleared|Hey there|Yes, I am listening|Yes, I can hear you|I am Vana|I am doing great|You are very welcome|I do not have that exact topic)/i.test(reply || "");
+        if (reply && reply.length >= 25 && !isChitchat && String(storedQ || "").trim().length >= 4) {
           this.recentTurns.push({ q: storedQ, a: reply, subject: activeSubject, ts: Date.now() });
           if (this.recentTurns.length > 20) this.recentTurns.shift();
           this.saveJsonStorage("vana_session_turns_v1", this.recentTurns);
         }
-        // Multi-turn Episodic Study Memory (#3): index substantive turns into live HDC memory for long sessions!
-        if (reply && reply.length >= 45 && !/^Paused\.|^Okay, stopped\./i.test(reply)) {
+        // Multi-turn Episodic Study Memory (#3): index substantive Physics turns only (never greetings/chitchat)
+        if (reply && reply.length >= 55 && !isChitchat && String(cleanedQuestion || "").trim().length >= 5) {
           this.brain.addFact(`ep_${Date.now().toString(36)}`, `Session (${activeSubject})`, `Q: ${cleanedQuestion}. A: ${reply.slice(0, 220)}`);
         }
         this.recordSelfLearnTurn(question, usedHits, reply, activeSubject);
