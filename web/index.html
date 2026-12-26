@@ -2877,9 +2877,9 @@
               /[{}\[\]\\|~^`<>]/.test(w) ||
               /[a-z][A-Z]{2,}/.test(w) ||
               /^[A-Z]{2,}[a-z]{1,2}$/.test(w) ||
-              (/[a-zA-Z]/.test(w) && /\d/.test(w) && w.length >= 3 && !/^(?:1D|2D|3D|CO2|H2O|U235|n1|n2|T1|T2|v1|v2|R1|R2|L1|L2|E1|E2|A1|A2|k1|k2|m1|m2|p1|p2|q1|q2)$/i.test(w)) ||
-              /[^a-zA-Z0-9.,?!'%-]/.test(w) ||
-              /[bcdfghjklmnpqrstvwxz]{5,}/i.test(w)
+              (/[a-zA-Z]/.test(w) && /\d/.test(w) && w.length >= 3 && !/^(?:1D|2D|3D|CO2|H2O|U235|n1|n2|T1|T2|v1|v2|R1|R2|L1|L2|E1|E2|A1|A2|k1|k2|m1|m2|p1|p2|q1|q2|c2|x2|t2|r2|1st|2nd|3rd|\d+(?:st|nd|rd|th|eV|MeV|GeV|keV|nm|mm|cm|km|kg|Hz|kHz|MHz|GHz|mA|uA|kV|MV|ms|us|ns))$/i.test(w)) ||
+              /[^a-zA-Z0-9.,?!'":;()/%+=*×÷±≤≥≈≠∞°²³\-–—’‘“”\u0370-\u03FF\u210F]/.test(w) ||
+              /[bcdfghjklmnpqrstvwxz]{6,}/i.test(w)
             );
             const isGarbled = (s) => {
               if (!s || s.length < 12) return true;
@@ -2887,8 +2887,8 @@
               const words = s.split(/\s+/).filter(Boolean);
               if (words.length < 4) return true;
               const weird = words.filter(hasGarbleWord).length;
-              const alphaWords = words.filter(w => /^[a-zA-Z]{2,}[.,?!:;']*$/.test(w)).length;
-              return (weird / words.length > 0.06) || (alphaWords / words.length < 0.62);
+              const alphaWords = words.filter(w => /^[a-zA-Z]{2,}[.,?!:;'"()]*$/.test(w)).length;
+              return (weird / words.length > 0.12) || (alphaWords / words.length < 0.52);
             };
             const cleanTrailingDrift = (s) => {
               if (!s) return "";
@@ -2896,11 +2896,16 @@
               const good = [];
               for (const sent of sents) {
                 const ws = sent.split(/\s+/).filter(Boolean);
-                if (ws.some(hasGarbleWord)) break;
+                const badCount = ws.filter(hasGarbleWord).length;
+                if (/[{}\[\]\\|~^`<>]/.test(sent) || badCount >= 2) break;
                 good.push(sent);
-                if (good.length >= 3) break;
+                if (good.length >= 4) break;
               }
-              return good.join(" ").trim();
+              let joined = good.join(" ").trim();
+              if (joined && !/[.!?]$/.test(joined) && good.length > 1) {
+                joined = good.slice(0, -1).join(" ").trim();
+              }
+              return joined;
             };
 
             const llmFacts = [];
@@ -2916,7 +2921,7 @@
                 topK: 8,
                 topP: 0.78,
                 repetitionPenalty: 1.20,
-                maxNewTokens: 112
+                maxNewTokens: 160
               }
             );
             if (gen.aborted || runId !== this.activeRunId) return;
@@ -2936,7 +2941,7 @@
                   topK: 1,
                   topP: 0.75,
                   repetitionPenalty: 1.24,
-                  maxNewTokens: 112
+                  maxNewTokens: 160
                 }
               );
               if (retry.aborted || runId !== this.activeRunId) return;
