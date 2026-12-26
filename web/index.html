@@ -2779,6 +2779,12 @@
             wasInterruptedFollowup = true;
           }
         }
+        // Strip natural spoken openers ("so ...", "actually ...", "well ...", "basically ...") without losing intent
+        const spokenLeadRe = /^(?:(?:so|well|actually|basically|okay\s+so|ok\s+so|um+|uh+|like)[,\s]+)+/i;
+        if (spokenLeadRe.test(cleanedQuestion)) {
+          const strippedLead = cleanedQuestion.replace(spokenLeadRe, "").trim();
+          if (strippedLead.length >= 4) cleanedQuestion = strippedLead;
+        }
         const qCleanLow = cleanedQuestion.toLowerCase();
 
         if (!reply && /^(who are you|what(?:'s| is) your name|your name|hey vana|hi vana|hello vana|hello|hi|hey|(?:hi|hello|hey)?\s*can you hear me|are you listening|are you there|mic check|testing|good (?:morning|afternoon|evening|night)|how are you|are you happy|are you okay|are you ok|thank you|thanks|what can you do|who made you|i am tired|i'm tired|motivate me)[.!?\s]*$/.test(qCleanLow)) {
