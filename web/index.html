@@ -2370,8 +2370,14 @@
         this.duplexEnabled = true;
         this.sessionActive = false;
         this.activeRunId = 0;
-        this.recentTurns = [];
-        this.lastSubject = "";
+        this.recentTurns = this.loadJsonStorage("vana_session_turns_v1", []);
+        this.lastSubject = this.recentTurns.length ? (this.recentTurns[this.recentTurns.length - 1].subject || "") : "";
+        for (let i = 0; i < this.recentTurns.length; i++) {
+          const t = this.recentTurns[i];
+          if (t && t.q && t.a) {
+            this.brain.addFact(`ep_saved_${i}`, `Session (${t.subject || "Physics"})`, `Q: ${t.q}. A: ${String(t.a).slice(0, 220)}`);
+          }
+        }
         this.interruptedSnapshot = null;
         this.space3d = { active: false, particle: null, chargeSign: 0, velAxis: null, bAxis: null, eAxis: null, bScale: 1, boxScale: 1, notes: [] };
         this.selfLearnLog = this.loadJsonStorage("vana_self_learn_log_v1", []);
@@ -2800,6 +2806,36 @@
           this.startWeakTopicQuiz();
           return;
         }
+        // Session memory commands ("what were we studying", "recap", "new session", "clear session")
+        if (!reply && /^(?:what were we studying|what did we study|recap(?: our session)?|session summary|remember last|last topic)[.!?\s]*$/i.test(qCleanLow)) {
+          if (this.recentTurns.length) {
+            const recentList = this.recentTurns.slice(-3).map((t, idx) => `${idx + 1}: ${t.q}`).join("; ");
+            reply = `In our saved study session, we last discussed ${this.lastSubject || "Physics"}. Your recent questions were: ${recentList}. Say continue or ask a follow-up whenever you are ready.`;
+          } else {
+            reply = "Your study session is fresh right now. Ask me any Physics topic to begin, and I will remember it across turns.";
+          }
+        }
+        if (!reply && /^(?:clear session|new session|reset session|forget session)[.!?\s]*$/i.test(qCleanLow)) {
+          this.recentTurns = [];
+          this.lastSubject = "";
+          this.saveJsonStorage("vana_session_turns_v1", []);
+          reply = "Session cleared! We are starting a fresh Physics study session. What topic would you like to explore?";
+        }
+        // Short affirmative confirmations ("yes", "yes yes", "yeah", "okay", "sure") -> anchor to last turn instead of hallucinating!
+        const shortYesRe = /^(?:yes(?:\s+yes)*|yeah(?:\s+yeah)*|yep|yup|ok(?:ay)?(?:\s+ok(?:ay)?)?|sure|haan|go\s+ahead|please|right|correct|uh\s*huh)[.!?\s]*$/i;
+        let isShortYesFollowup = false;
+        if (!reply && shortYesRe.test(qCleanLow)) {
+          const prevTurn = this.recentTurns.length ? this.recentTurns[this.recentTurns.length - 1] : null;
+          if (prevTurn && /revision question|quiz/i.test(prevTurn.a || "")) {
+            this.startWeakTopicQuiz();
+            return;
+          } else if (prevTurn && prevTurn.q) {
+            isShortYesFollowup = true;
+            cleanedQuestion = `Explain ${prevTurn.q} further with a clear example`;
+          } else {
+            reply = "Yes, I am listening! Which Physics topic or formula would you like to study?";
+          }
+        }
         if (!reply && /\b(simpler|repeat|again|did not understand|didn't understand|confused)\b/.test(qCleanLow) && this.lastSubject) {
           this.markWeakTopic(this.lastSubject);
         }
@@ -2809,16 +2845,18 @@
         if (!reply) reply = trySolvePhysicsNumerical(cleanedQuestion);
         if (!reply) reply = trySolveGeneralMath(cleanedQuestion);
 
-        // Connect directly to Vana's exact last spoken sentence when user interrupts or builds on it
-        const lastAnchor = (this.interruptedSnapshot && this.interruptedSnapshot.lastSentence)
-          || (this.recentTurns.length ? this.recentTurns[this.recentTurns.length - 1].a.split(/(?<=[.!?])\s+/).slice(-1)[0] : "");
-        const wantsBuildOn = wasInterruptedFollowup || Boolean(this.interruptedSnapshot) || (
-          this.recentTurns.length > 0 && qCleanLow.split(/\s+/).length <= 10 &&
-          /\b(it|that|this|those|them|simpler|analogy|more|why|how|next|also|and|then|part|step|elaborate|explain it)\b/.test(qCleanLow)
+        // Connect directly to Vana's saved last turn when user interrupts, confirms, or asks a follow-up
+        const prevTurnObj = this.recentTurns.length ? this.recentTurns[this.recentTurns.length - 1] : null;
+        const wantsBuildOn = isShortYesFollowup || wasInterruptedFollowup || Boolean(this.interruptedSnapshot) || (
+          Boolean(prevTurnObj) && qCleanLow.split(/\s+/).length <= 10 &&
+          /\b(it|that|this|those|them|simpler|analogy|more|why|how|next|also|and|then|part|step|elaborate|explain it|example|again)\b/.test(qCleanLow)
         );
-        const resolvedQ = (wantsBuildOn && lastAnchor)
-          ? `Building on "${lastAnchor.slice(0, 140)}": ${cleanedQuestion} (Topic: ${this.lastSubject || "Physics"})`
+        const resolvedQ = (wantsBuildOn && prevTurnObj && !isShortYesFollowup)
+          ? `${cleanedQuestion} about ${prevTurnObj.q}`
           : cleanedQuestion;
+        const sessionContextFact = (wantsBuildOn && prevTurnObj)
+          ? `Previous study turn (${prevTurnObj.subject || "Physics"}): Q: ${prevTurnObj.q}. A: ${String(prevTurnObj.a || "").slice(0, 180)}`
+          : "";
         this.interruptedSnapshot = null;
 
         if (!reply && this.els.modeSelect.value === "esp32") {
@@ -2865,9 +2903,12 @@
               return good.join(" ").trim();
             };
 
+            const llmFacts = [];
+            if (sessionContextFact) llmFacts.push(sessionContextFact);
+            for (const h of usedHits.slice(0, sessionContextFact ? 2 : 3)) llmFacts.push(h.text);
             const gen = await this.llm.generate(
               this.personaPrefix(),
-              usedHits.slice(0, 3).map(h => h.text),
+              llmFacts,
               resolvedQ,
               {
                 thinkLoopsOverride: this.thinkLoopsForMode(resolvedQ),
@@ -2887,7 +2928,7 @@
               this.setVanaSubtitle("Thinking again carefully...");
               const retry = await this.llm.generate(
                 this.personaPrefix(),
-                usedHits.slice(0, 2).map(h => h.text),
+                llmFacts.slice(0, 2),
                 resolvedQ,
                 {
                   thinkLoopsOverride: this.thinkLoopsForMode(resolvedQ),
@@ -2910,8 +2951,12 @@
 
         if (runId !== this.activeRunId) return;
         this.lastSubject = activeSubject;
-        this.recentTurns.push({ q: question, a: reply, subject: activeSubject });
-        if (this.recentTurns.length > 20) this.recentTurns.shift();
+        const storedQ = isShortYesFollowup ? cleanedQuestion : question;
+        if (reply && reply.length >= 20 && !/^Paused\.|^Okay, stopped\.|^Session cleared/i.test(reply)) {
+          this.recentTurns.push({ q: storedQ, a: reply, subject: activeSubject, ts: Date.now() });
+          if (this.recentTurns.length > 20) this.recentTurns.shift();
+          this.saveJsonStorage("vana_session_turns_v1", this.recentTurns);
+        }
         // Multi-turn Episodic Study Memory (#3): index substantive turns into live HDC memory for long sessions!
         if (reply && reply.length >= 45 && !/^Paused\.|^Okay, stopped\./i.test(reply)) {
           this.brain.addFact(`ep_${Date.now().toString(36)}`, `Session (${activeSubject})`, `Q: ${cleanedQuestion}. A: ${reply.slice(0, 220)}`);
