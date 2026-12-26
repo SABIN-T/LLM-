@@ -31,6 +31,8 @@ ROBOTIC_OPENERS = [
     re.compile(r"(?<=</think>\n)\s*The key idea in physics here is straightforward\.\s*", re.I),
     re.compile(r"(?<=</think>\n)\s*Let us break this down step by step\.\s*", re.I),
     re.compile(r"(?<=</think>\n)\s*Notice what is happening physically:\s*", re.I),
+    re.compile(r"(?<=</think>\n)\s*Think of it this way:\s*", re.I),
+    re.compile(r"(?<=</think>\n)\s*To understand this intuitively,\s*", re.I),
 ]
 ROBOTIC_CLOSERS = [
     re.compile(r"\s*Keep that physical intuition in mind and the math becomes effortless\.?\s*$", re.I),
